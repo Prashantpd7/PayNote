@@ -54,7 +54,7 @@ Requirements: JDK 17 and Android SDK Platform 34.
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Install it on an Android 8.0 (API 26) or newer device or emulator. Android may require you to permit installation from the app you use to open the APK.
 
-For a release build, run `./gradlew :app:assembleRelease`. This produces an **unsigned** APK. Align and sign it with Android SDK `zipalign` and `apksigner` using your own private keystore before distributing it. Never commit or upload the keystore or its passphrase. Back them up securely: future updates to an installed release must use the same signing key.
+For a signed release build, set `PAYNOTE_STORE_FILE`, `PAYNOTE_STORE_PASSWORD`, `PAYNOTE_KEY_ALIAS`, and `PAYNOTE_KEY_PASSWORD` in the build environment, or add the equivalent `storeFile`, `storePassword`, `keyAlias`, and `keyPassword` values to the ignored `keystore.properties` file. Then run `./gradlew :app:assembleRelease`. Without all four values, Gradle produces an **unsigned** APK. Never commit or upload the keystore or credentials. Back up the keystore securely: future updates to an installed release must use the same signing key.
 
 Run the local QR decoder unit test with:
 

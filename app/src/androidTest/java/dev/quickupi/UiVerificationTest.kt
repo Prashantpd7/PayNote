@@ -42,6 +42,13 @@ class UiVerificationTest {
         }
     }
 
+    private fun collectButtons(view: View, out: MutableList<Button>) {
+        if (view is Button) out.add(view)
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) collectButtons(view.getChildAt(i), out)
+        }
+    }
+
     @Test
     fun paymentHistoryCardBottomRowAndEditDialogOrderAreExact() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -134,19 +141,27 @@ class UiVerificationTest {
                 val texts = mutableListOf<String>()
                 collectText(dialog.window!!.decorView, texts)
 
-                val expectedOrder = listOf("Used for..", "Amount (₹)", "Date", "Food", "Payment status", "Success", "Tags")
+                val expectedOrder = listOf(
+                    "Used for..", "Amount (₹)", "Date", "Food", "Payment status", "Success", "Tags", "Delete from Notion"
+                )
                 var prevIdx = -1
                 for (label in expectedOrder) {
                     val idx = texts.indexOf(label)
                     assertTrue("Missing or out of order: $label in $texts", idx > prevIdx)
                     prevIdx = idx
                 }
-                assertFalse(texts.contains("Delete from Notion"))
                 assertFalse(texts.contains("Category"))
                 assertFalse(texts.contains("Comment"))
                 assertFalse(texts.contains("Day"))
                 assertFalse(texts.contains("Statement order"))
                 assertFalse(texts.any { it.contains("Managed in Notion") })
+
+                val editorButtons = mutableListOf<Button>()
+                collectButtons(dialog.window!!.decorView, editorButtons)
+                editorButtons.first { it.text.toString() == "Delete from Notion" }.performClick()
+                val editorDeleteConfirmation = activity.lastDeleteConfirmationDialog!!
+                assertTrue(editorDeleteConfirmation.findViewById<TextView>(android.R.id.message)!!.text.contains("kept in PayNote"))
+                editorDeleteConfirmation.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
 
                 dialog.dismiss()
 

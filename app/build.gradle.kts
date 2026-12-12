@@ -1,7 +1,24 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val localSigningProperties = Properties().apply {
+    val propertiesFile = rootProject.file("keystore.properties")
+    if (propertiesFile.isFile) propertiesFile.inputStream().use { load(it) }
+}
+fun signingValue(environmentName: String, propertyName: String) =
+    if (localSigningProperties.containsKey(propertyName)) localSigningProperties.getProperty(propertyName)
+    else System.getenv(environmentName)
+
+val releaseStoreFile = signingValue("PAYNOTE_STORE_FILE", "storeFile")
+val releaseStorePassword = signingValue("PAYNOTE_STORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingValue("PAYNOTE_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingValue("PAYNOTE_KEY_PASSWORD", "keyPassword")
+val hasReleaseSigning = listOf(releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
+    .all { !it.isNullOrBlank() }
 
 android {
     namespace = "dev.quickupi"
@@ -10,9 +27,24 @@ android {
         applicationId = "dev.quickupi"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "2.0.2"
+        versionCode = 8
+        versionName = "2.0.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(requireNotNull(releaseStoreFile))
+                storePassword = requireNotNull(releaseStorePassword)
+                keyAlias = requireNotNull(releaseKeyAlias)
+                keyPassword = requireNotNull(releaseKeyPassword)
+            }
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

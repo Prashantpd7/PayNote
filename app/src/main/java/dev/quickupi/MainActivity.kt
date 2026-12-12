@@ -135,10 +135,12 @@ class MainActivity : ComponentActivity() {
         note = findViewById(R.id.note)
         pay = findViewById(R.id.pay)
         export = findViewById(R.id.export)
-        expenses = ExpenseUi(this,db) {
+        expenses = ExpenseUi(this, db, changed = {
             refresh()
             if (fieldSchema != expenses.api.schema.toString()) renderFields(fields.category,fields.extras())
-        }
+        }, deleteFromNotion = { row ->
+            confirmDelete(row, fromNotion = true, fromApp = false)
+        })
         expenses.status()
         findViewById<Button>(R.id.notion).setOnClickListener { expenses.connect() }
         renderFields(savedInstanceState?.getString("draftCategory").orEmpty(),JSONObject(savedInstanceState?.getString("draftExtra") ?: "{}"))
@@ -604,22 +606,20 @@ class MainActivity : ComponentActivity() {
             .setPositiveButton("Continue", null)
             .create()
         lastDeleteOptionsDialog = dialog
-        dialog.setOnShowListener {
-            val continueButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            fun updateContinueState() {
-                continueButton.isEnabled = fromNotion.isChecked || fromApp.isChecked
-            }
-            fromNotion.setOnCheckedChangeListener { _, _ -> updateContinueState() }
-            fromApp.setOnCheckedChangeListener { _, _ -> updateContinueState() }
-            updateContinueState()
-            continueButton.setOnClickListener {
-                val deleteFromNotion = fromNotion.isChecked
-                val deleteFromApp = fromApp.isChecked
-                dialog.dismiss()
-                confirmDelete(row, deleteFromNotion, deleteFromApp)
-            }
-        }
         dialog.show()
+        val continueButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        fun updateContinueState() {
+            continueButton.isEnabled = fromNotion.isChecked || fromApp.isChecked
+        }
+        fromNotion.setOnCheckedChangeListener { _, _ -> updateContinueState() }
+        fromApp.setOnCheckedChangeListener { _, _ -> updateContinueState() }
+        updateContinueState()
+        continueButton.setOnClickListener {
+            val deleteFromNotion = fromNotion.isChecked
+            val deleteFromApp = fromApp.isChecked
+            dialog.dismiss()
+            confirmDelete(row, deleteFromNotion, deleteFromApp)
+        }
         dialog.shade()
     }
 

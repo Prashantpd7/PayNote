@@ -12,7 +12,12 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-internal class ExpenseUi(private val activity: Activity, private val db: Payments, private val changed: () -> Unit) {
+internal class ExpenseUi(
+    private val activity: Activity,
+    private val db: Payments,
+    private val changed: () -> Unit,
+    private val deleteFromNotion: (Payment) -> Unit
+) {
     val api = NotionSync(activity)
     private var active = 0
     val busy get() = active > 0
@@ -389,6 +394,12 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save", null)
             .create()
+        if (p.notionOnly || !p.notionPageId.isNullOrBlank()) {
+            form.button("Delete from Notion") {
+                dialog.dismiss()
+                deleteFromNotion(p)
+            }
+        }
         lastEditorDialog = dialog
         dialog.shade().show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
