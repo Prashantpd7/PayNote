@@ -26,7 +26,10 @@ internal fun JSONObject.extraFields() = fields().filter { it.getString("name") !
 internal fun JSONObject.isSpecial(schema: JSONObject) = schema.has("Comment") && schema.has("Day") &&
     schema.has("Statement order") && optString("name") in setOf("Comment","Day","Statement order")
 
-private class ApiFailure(val code: Int, message: String) : Exception(message)
+internal class ApiFailure(val code: Int, message: String) : Exception(message)
+
+internal class MissingExpenseFieldException(val fieldName: String) :
+    IllegalStateException("$fieldName is not filled.")
 
 internal open class NotionSync(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("notion", Context.MODE_PRIVATE)
@@ -156,12 +159,14 @@ internal open class NotionSync(context: Context) {
             require(known.size <= 1) { "Several expense tables were found. Refresh and select one." }
             known.singleOrNull() ?: createDatabase(key,choice.id)
         }
-        store(key,target,pageId)
+        val fallbackName = if (choice.database.isEmpty() && choice.name != "Shared page") choice.name else ""
+        store(key,target,pageId,fallbackName)
     }
 
     /** Save a working table and the page that holds it. */
-    private fun store(key: String, target: Destination, pageId: String) {
-        val properties = call("GET","data_sources/${target.id}",key).getJSONObject("properties")
+    private fun store(key: String, target: Destination, pageId: String, fallbackName: String = "") {
+        val sourceObj = call("GET","data_sources/${target.id}",key)
+        val properties = sourceObj.getJSONObject("properties")
         require(matches(properties)) { "The expense table needs Used for.., Amount, Date and Category." }
         if (prefs.getBoolean("views.${target.database}", false)) {
             // A new table may need a moment before Notion answers for its views.
@@ -169,10 +174,14 @@ internal open class NotionSync(context: Context) {
             check(prefs.edit().remove("views.${target.database}").commit())
         }
         // The dialog shows the name of the page, not the name of the table.
-        val pageName = pageTitle(pageId).ifBlank { nameOf(target.database) }
+        val pageName = pageTitle(pageId,key)
+            .ifBlank { nameOf(target.database,key) }
+            .ifBlank { titleOf(sourceObj.optJSONArray("title")) }
+            .ifBlank { target.name }
+            .ifBlank { fallbackName }
         tokenStore.write(key)
         check(prefs.edit().putString("database",target.database).putString("source",target.id)
-            .putString("page",pageId).putString("name",pageName.ifBlank { target.name })
+            .putString("page",pageId).putString("name",pageName)
             .putString("schema",inViewOrder(key,target.database,target.id,properties).toString())
             .putBoolean("ready",true).commit())
     }
@@ -283,10 +292,10 @@ internal open class NotionSync(context: Context) {
         return sorted
     }
 
-    private fun pageTitle(pageId: String): String {
+    private fun pageTitle(pageId: String, key: String = token): String {
         if (pageId.isBlank()) return ""
         return try {
-            call("GET","pages/$pageId").getJSONObject("properties").fields()
+            call("GET","pages/$pageId",key).getJSONObject("properties").fields()
                 .firstOrNull { it.optString("type") == "title" }
                 ?.let { titleOf(it.optJSONArray("title")) }.orEmpty()
         } catch (e: Exception) {
@@ -296,17 +305,17 @@ internal open class NotionSync(context: Context) {
     }
 
     /** Name of the page that holds the connected table. Empty when Notion gives no name. */
-    private fun nameOf(database: String): String {
+    private fun nameOf(database: String, key: String = token): String {
         if (database.isBlank()) return ""
         val db = try {
-            call("GET","databases/$database")
+            call("GET","databases/$database",key)
         } catch (e: Exception) {
             android.util.Log.w("PayNote", "Could not resolve the Notion table name.")
             return ""
         }
         val holder = db.optJSONObject("parent")
             ?.takeIf { it.optString("type") == "page_id" }?.optString("page_id").orEmpty()
-        return pageTitle(holder).ifBlank { titleOf(db.optJSONArray("title")) }
+        return pageTitle(holder,key).ifBlank { titleOf(db.optJSONArray("title")) }
     }
 
     /** Read the table. If Notion says it is gone, add a fresh one and read that. */
@@ -327,21 +336,51 @@ internal open class NotionSync(context: Context) {
             for (p in db.all()) db.setLinked(p.id, null, "")
             return 0
         }
-        val found = HashMap<String, String>()
+        val activeIds = HashSet<String>(rows.size)
+        val found = HashMap<String, MutableList<String>>()
         for (row in rows) {
+            if (row.optBoolean("in_trash")) continue
+            val rowId = row.getString("id")
+            activeIds.add(rowId)
             val props = row.optJSONObject("properties") ?: continue
             val title = titleOf(props.optJSONObject("Used for..")?.optJSONArray("title"))
             val date = props.optJSONObject("Date")?.optJSONObject("date")?.optString("start").orEmpty()
             val amount = props.optJSONObject("Amount")
             if (date.isBlank() || amount == null || !amount.has("number") || amount.isNull("number")) continue
             val paise = Math.round(amount.optDouble("number") * 100.0)
-            found["$title|$date|$paise"] = row.getString("id")
+            found.getOrPut("$title|$date|$paise") { mutableListOf() }.add(rowId)
+        }
+        val all = db.all()
+        val ownedIds = HashSet<String>()
+        for (p in all) {
+            if (p.source == source && !p.notionPageId.isNullOrBlank() && p.notionPageId in activeIds) {
+                ownedIds.add(p.notionPageId)
+            }
         }
         var linked = 0
-        for (p in db.all()) {
-            val page = found["${p.note}|${p.localDate}|${p.amount}"]
-            if (page != null) linked++
-            db.setLinked(p.id, page, if (page != null) source else "")
+        for (p in all) {
+            if (!p.notionPageId.isNullOrBlank() && p.source == source) {
+                if (p.notionPageId in activeIds) {
+                    val keepWaiting = p.waitingSync || p.status == Status.FAILED
+                    db.setLinked(p.id, p.notionPageId, source, keepWaiting = keepWaiting)
+                    if (!keepWaiting) linked++
+                } else {
+                    // Row was deleted in Notion by hand: mark Not on Notion without recreating it.
+                    db.markRemovedFromNotion(p.id, byUser = true)
+                }
+            } else if (!p.notionRemoved && p.status != Status.FAILED) {
+                val match = found["${p.note}|${p.localDate}|${p.amount}"]
+                    ?.firstOrNull { it !in ownedIds }
+                if (match != null) {
+                    ownedIds.add(match)
+                    db.setLinked(p.id, match, source)
+                    linked++
+                } else {
+                    db.setLinked(p.id, null, "")
+                }
+            } else if (!p.notionPageId.isNullOrBlank() && p.source != source) {
+                db.setLinked(p.id, null, "")
+            }
         }
         return linked
     }
@@ -372,56 +411,128 @@ internal open class NotionSync(context: Context) {
         refresh()
     }
 
+    fun trash(db: Payments, id: Long) {
+        val p = db.get(id) ?: return
+        val page = p.notionPageId
+        if (!page.isNullOrBlank() && (p.source.isEmpty() || p.source == source)) {
+            trashPage(page)
+        }
+        db.markRemovedFromNotion(id, byUser = true)
+    }
+
+    private fun trashPage(pageId: String) {
+        try {
+            call("PATCH", "pages/$pageId", payload = obj("in_trash" to true))
+        } catch (e: ApiFailure) {
+            // Already deleted in Notion by hand -> treat as gone cleanly.
+            if (e.code != 404) throw e
+        }
+    }
+
     fun update(db: Payments, id: Long, schema: JSONObject): Boolean {
-        val p = db.get(id) ?: error("Payment was deleted.")
-        if (p.notionSynced) return false
-        val props = expenseProperties(p,schema)
+        val p = db.get(id) ?: return false
+        if (p.status == Status.FAILED) {
+            if (!p.notionPageId.isNullOrBlank() && (p.source.isEmpty() || p.source == source)) {
+                trashPage(p.notionPageId)
+                db.markRemovedFromNotion(id, byUser = false)
+            } else {
+                db.markSyncIssue(id, "", waiting = false)
+            }
+            return false
+        }
+        if (p.notionRemoved || p.notionSynced) return false
+        val props = expenseProperties(p, schema)
         // A row that belongs to another table is added again in this one.
         val known = p.source == source
         var page = if (known) p.notionPageId else null
+        if (page != null) {
+            val existingPage = try {
+                call("GET", "pages/$page")
+            } catch (e: ApiFailure) {
+                if (e.code == 404) {
+                    db.markRemovedFromNotion(id, byUser = true)
+                    return false
+                }
+                throw e
+            }
+            if (existingPage.optBoolean("in_trash")) {
+                db.markRemovedFromNotion(id, byUser = true)
+                return false
+            }
+            val parent = existingPage.optJSONObject("parent")
+            if (parent?.optString("data_source_id") != source) page = null
+        }
         if (page == null) {
             if (known && p.marker.isNotEmpty()) {
                 // A previous POST may have committed even if the phone lost its response.
-                val filter = obj("property" to "title","title" to obj("equals" to p.marker))
-                page = list("data_sources/$source/query",token,obj("filter" to filter)).singleOrNull()?.getString("id")
-                    ?: error("Notion has not confirmed the earlier update. Refresh and retry.")
+                val filter = obj("property" to "title", "title" to obj("equals" to p.marker))
+                page = list("data_sources/$source/query", token, obj("filter" to filter)).singleOrNull()?.getString("id")
+                    ?: error("Notion has not confirmed the earlier update. Will retry.")
             } else {
-                // A card with the same reason, date and amount is this same payment: update that
-                // one instead of adding a second card to Notion.
+                val owned = db.all().mapNotNull { if (it.id != id && it.source == source) it.notionPageId else null }.toHashSet()
                 val same = obj("and" to JSONArray()
-                    .put(obj("property" to "title","title" to obj("equals" to p.note)))
-                    .put(obj("property" to "Date","date" to obj("equals" to p.localDate)))
-                    .put(obj("property" to "Amount","number" to obj("equals" to p.amount / 100.0))))
-                val existing = list("data_sources/$source/query",token,obj("filter" to same)).singleOrNull()?.getString("id")
+                    .put(obj("property" to "title", "title" to obj("equals" to p.note)))
+                    .put(obj("property" to "Date", "date" to obj("equals" to p.localDate)))
+                    .put(obj("property" to "Amount", "number" to obj("equals" to p.amount / 100.0))))
+                val existing = list("data_sources/$source/query", token, obj("filter" to same))
+                    .firstOrNull { !it.optBoolean("in_trash") && it.getString("id") !in owned }
+                    ?.getString("id")
                 if (existing != null) {
                     page = existing
                 } else {
                     val marker = "PayNote " + UUID.randomUUID()
-                    db.reserve(p,source,marker)
-                    val draft = JSONObject(props.toString()).put("Used for..",obj("title" to rich(marker)))
+                    db.reserve(p, source, marker)
+                    val draft = JSONObject(props.toString()).put("Used for..", obj("title" to rich(marker)))
                     val response = try {
-                        call("POST","pages",payload=obj("parent" to obj("data_source_id" to source),"properties" to draft))
+                        call("POST", "pages", payload = obj("parent" to obj("data_source_id" to source), "properties" to draft))
                     } catch (e: ApiFailure) {
-                        if (e.code == 0 || e.code in 400..499) db.reserve(p,source,"")
+                        if (e.code == 0 || e.code in 400..499) db.reserve(p, source, "")
                         throw e
                     }
                     page = response.getString("id")
                 }
             }
-            db.link(id,requireNotNull(page),source)
-        } else {
-            val parent = call("GET","pages/$page").getJSONObject("parent")
-            require(parent.optString("data_source_id") == source) { "This row belongs to another table." }
+            db.link(id, requireNotNull(page), source)
         }
-        call("PATCH","pages/$page",payload=obj("properties" to props))
+        call("PATCH", "pages/$page", payload = obj("properties" to props))
         db.markUpdated(p)
         return true
     }
 }
 
+internal fun missingExpenseField(p: Payment, schema: JSONObject): String? {
+    if (p.note.isBlank()) return "Reason"
+    if (p.amount <= 0) return "Amount"
+    if (p.localDate.isBlank()) return "Date"
+    val catObj = schema.optJSONObject("Category")
+    if (p.category.isBlank() || (catObj != null && p.category !in catObj.options())) return "Category"
+    if (schema.length() == 0) return null
+    val extras = runCatching { JSONObject(p.extra) }.getOrDefault(JSONObject())
+    for (f in schema.extraFields()) {
+        val id = f.getString("id")
+        val name = f.getString("name")
+        val type = f.getString("type")
+        if (type !in editableTypes || f.isSpecial(schema)) continue
+        val raw = extras.optString(id)
+        if (raw.isBlank()) return name
+        when (type) {
+            "number" -> if (raw.toDoubleOrNull()?.takeIf { it.isFinite() } == null) return name
+            "select" -> if (raw !in f.options()) return name
+            "multi_select" -> {
+                val options = runCatching { JSONArray(raw) }.getOrNull() ?: return name
+                if (options.length() == 0) return name
+                for (i in 0 until options.length()) {
+                    if (options.getString(i) !in f.options()) return name
+                }
+            }
+            "date" -> if (runCatching { java.time.LocalDate.parse(raw) }.isFailure) return name
+        }
+    }
+    return null
+}
+
 internal fun expenseProperties(p: Payment, schema: JSONObject): JSONObject {
-    val label = "${p.note.ifBlank { p.payee.name }} ₹${decimal(p.amount)}"
-    fun missing(name: String): Nothing = error("$name is not filled — $label")
+    fun missing(name: String): Nothing = throw MissingExpenseFieldException(name)
     if (p.note.isBlank()) missing("Reason")
     if (p.amount <= 0) missing("Amount")
     if (p.localDate.isBlank()) missing("Date")
@@ -434,15 +545,15 @@ internal fun expenseProperties(p: Payment, schema: JSONObject): JSONObject {
         val name = f.getString("name")
         val type = f.getString("type")
         if (f.isSpecial(schema) && name == "Comment" && type == "rich_text") {
-            result.put(id,obj(type to rich("${p.payee.name} · ${p.payee.id} · ${dateTime(p.time)} · ${p.status.name}")))
+            result.put(id, obj(type to rich("${p.payee.name} · ${p.payee.id} · ${dateTime(p.time)} · ${p.status.name}")))
             continue
         }
         if (type !in editableTypes || f.isSpecial(schema)) continue
         val raw = extras.optString(id)
         if (raw.isBlank()) missing(name)
-        val v: Any = when(type) {
+        val v: Any = when (type) {
             "rich_text" -> rich(raw)
-            "number" -> raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: error("Check $name — $label")
+            "number" -> raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: missing(name)
             "select" -> if (raw in f.options()) obj("name" to raw) else missing(name)
             "multi_select" -> {
                 val options = JSONArray(raw)
@@ -457,7 +568,7 @@ internal fun expenseProperties(p: Payment, schema: JSONObject): JSONObject {
             "checkbox" -> extras.getBoolean(id)
             else -> raw
         }
-        result.put(id,obj(type to v))
+        result.put(id, obj(type to v))
     }
     return result
 }

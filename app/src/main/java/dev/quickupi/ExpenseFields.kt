@@ -34,7 +34,8 @@ internal fun Context.datePicker(value: String, selected: (String) -> Unit) {
 
 internal class ExpenseFields(private val parent: LinearLayout, schema: JSONObject, category: String,
                             previous: JSONObject, add: ((String, (Boolean) -> Unit) -> Unit)?,
-                            private val changed: (() -> Unit)? = null) {
+                            private val changed: (() -> Unit)? = null,
+                            afterCategory: ((LinearLayout) -> Unit)? = null) {
     private val values = linkedMapOf<String, () -> Any>()
     private var selectedCategory = category
     val category get() = selectedCategory
@@ -99,6 +100,7 @@ internal class ExpenseFields(private val parent: LinearLayout, schema: JSONObjec
             select.isEnabled = false
             select.text = category.ifBlank { "Connect Notion to load categories" }
         }
+        afterCategory?.invoke(parent)
         for (f in schema.extraFields()) {
             val id = f.getString("id")
             val name = f.getString("name")

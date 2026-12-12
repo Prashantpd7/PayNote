@@ -13,6 +13,8 @@ import android.provider.MediaStore
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.math.BigDecimal
@@ -24,9 +26,10 @@ object Statement {
     fun save(context: Context, rows: List<Payment>, period: String, sender: String): String {
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
         val name = "PayNote-${stamp}-${UUID.randomUUID().toString().take(8)}.pdf"
+        val schema = runCatching { NotionSync(context).schema }.getOrDefault(JSONObject())
         val doc = PdfDocument()
         try {
-            render(doc, rows, period, sender)
+            render(doc, rows, period, sender, schema)
             if (Build.VERSION.SDK_INT >= 29) {
                 val resolver = context.contentResolver
                 val values = ContentValues().apply {
@@ -65,10 +68,51 @@ object Statement {
         return name
     }
 
-    private fun render(doc: PdfDocument, rows: List<Payment>, period: String, sender: String) {
-        val widths = intArrayOf(78, 142, 74, 69, 176)
-        val titles = listOf("Date & Time", "Receiver", "Amount (₹)", "App", "Message / Note")
-        val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 10f }
+    internal val columns = listOf("Date & Time", "Receiver", "Amount (₹)", "Category", "App", "Message / Note")
+
+    internal fun rowCells(row: Payment, schema: JSONObject = JSONObject()): List<String> {
+        val receiver = if (row.payee.isMobile || row.payee.name == row.payee.id) row.payee.id else "${row.payee.name}\n${row.payee.id}"
+        val extras = extraDetails(row.extra, schema)
+        val note = row.note.ifBlank { "—" }
+        val details = if (extras.isEmpty()) note else "$note\n${extras.joinToString("\n")}"
+        return listOf(
+            dateTime(row.time),
+            receiver,
+            decimal(row.amount),
+            row.category.ifBlank { "—" },
+            row.upiApp.ifBlank { "—" },
+            details
+        )
+    }
+
+    private fun extraDetails(rawExtra: String, schema: JSONObject): List<String> {
+        if (rawExtra.isBlank() || rawExtra == "{}" || schema.length() == 0) return emptyList()
+        val extras = runCatching { JSONObject(rawExtra) }.getOrNull() ?: return emptyList()
+        val lines = mutableListOf<String>()
+        for (field in schema.extraFields()) {
+            val type = field.optString("type")
+            if (field.isSpecial(schema) || type !in editableTypes) continue
+            val id = field.optString("id")
+            if (!extras.has(id) || extras.isNull(id)) continue
+            val name = field.optString("name")
+            if (name.isBlank()) continue
+            val value = when (type) {
+                "checkbox" -> if (extras.optBoolean(id)) "Yes" else "No"
+                "multi_select" -> {
+                    val items = extras.optJSONArray(id) ?: JSONArray()
+                    (0 until items.length()).mapNotNull { items.optString(it).takeIf(String::isNotBlank) }.joinToString(", ")
+                }
+                else -> extras.optString(id).trim()
+            }
+            if (value.isNotBlank()) lines.add("$name: $value")
+        }
+        return lines
+    }
+
+    internal fun render(doc: PdfDocument, rows: List<Payment>, period: String, sender: String, schema: JSONObject = JSONObject()) {
+        val widths = intArrayOf(70, 122, 64, 78, 65, 140)
+        val titles = columns
+        val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 9.5f }
         val ink = Paint(Paint.ANTI_ALIAS_FLAG)
         val total = rows.fold(BigDecimal.ZERO.setScale(2)) { sum, p -> sum + BigDecimal.valueOf(p.amount, 2) }
         val generated = dateTime(System.currentTimeMillis())
@@ -102,6 +146,7 @@ object Statement {
             c.drawRect(28f, top.toFloat(), 567f, top + 24f, ink)
             ink.color = Color.rgb(16, 66, 54)
             ink.typeface = Typeface.DEFAULT_BOLD
+            ink.textSize = 9f
             var x = 32f
             for (i in titles.indices) {
                 c.drawText(titles[i], x, top + 16f, ink)
@@ -113,8 +158,7 @@ object Statement {
         var current = page()
         try {
             for (row in rows) {
-                val cells = listOf(dateTime(row.time), if (row.payee.isMobile) row.payee.id else "${row.payee.name}\n${row.payee.id}", decimal(row.amount),
-                    row.upiApp.ifEmpty { "—" }, row.note.ifEmpty { "—" })
+                val cells = rowCells(row, schema)
                 val layouts = cells.mapIndexed { i, value ->
                     StaticLayout.Builder.obtain(value, 0, value.length, text, widths[i] - 8)
                         .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false).build()

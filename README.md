@@ -7,7 +7,8 @@ PayNote is an Android app for recording UPI expenses on your phone and syncing s
 - Scan a UPI QR code or enter an Indian mobile number.
 - Record the recipient, amount, reason, date, category, payment status, and selected UPI app in local app storage.
 - Connect a Notion integration and select a page or expense table.
-- Add or update expenses in Notion from a payment card or with the monthly **Update all** action. After a successful payment, PayNote asks whether to update Notion; it does not silently upload every payment.
+- Automatically sync eligible payment records to the selected Notion table, with a clear status on each history card.
+- Choose whether to delete a payment from Notion, PayNote, or both from the history card's delete action; confirm before anything is removed.
 - Add categories and use supported extra fields from the connected Notion table.
 - Export a date-range statement as a PDF in Downloads.
 
@@ -16,11 +17,11 @@ PayNote is an Android app for recording UPI expenses on your phone and syncing s
 - PayNote has no PayNote-operated server, account system, analytics, or crash-reporting service. Its app-level network requests go directly to Notion's HTTPS API when connecting, refreshing the selected table, or syncing expenses. When connected, PayNote refreshes the table schema when it returns to the foreground. Notion receives the data you choose to sync.
 - QR scanning uses CameraX and ZXing on-device. Picked images are read through Android's file picker and decoded locally; PayNote does not upload QR images.
 - The Notion integration key is encrypted on the device with AES-GCM using a key held by Android Keystore. Existing plaintext keys from earlier app versions are migrated to encrypted storage when read. Disconnect removes the saved key and its Android Keystore key.
-- Payment records are stored in the app's private SQLite database. Android app backup is disabled. Local records remain on the device unless you delete them or clear/uninstall the app.
+- Payment records are stored in the app's private SQLite database, which is not encrypted at the database level. Android app backup is disabled. Local records remain on the device unless you delete them or clear/uninstall the app.
 - PayNote sends a UPI request to the UPI app you select. That request includes the recipient's UPI ID or mobile number, recipient name when available, amount, and payment note. The payment app and its provider handle the payment under their own privacy and security policies.
 - When you sync an expense, PayNote sends the expense fields you entered to Notion. The app-created Notion record can include the recipient identifier, payment time, and status in its managed Comment field. Notion's service stores and processes synced data under your Notion account and Notion's terms.
 - Exported PDFs contain payment information and are saved in the device's shared Downloads folder, where other apps with appropriate access may be able to read them.
-- Deleting a payment in PayNote deletes its local record only; it does not delete a corresponding Notion record. Disconnecting Notion removes the local integration key and connection details, but keeps local payments and does not change Notion.
+- The history delete action lets you select Notion, PayNote, or both, followed by a separate confirmation. If the Notion request fails, a selected local copy is kept. Disconnecting Notion removes the local integration key and connection details, but keeps local payments and does not change Notion.
 - The app cannot protect data on a rooted, compromised, or unlocked device, or control how Notion, Android, your keyboard, or a chosen UPI app handle data.
 
 ## Notion setup
@@ -29,9 +30,9 @@ PayNote is an Android app for recording UPI expenses on your phone and syncing s
 2. Share only the page you want PayNote to use with that integration. Avoid granting access to your whole workspace, and grant only the Notion permissions the integration requires.
 3. In PayNote, tap **Not connected**, enter the key, and select the page or matching expense table.
 4. Allow the requested Notion access so PayNote can read and update the selected table. If the selected page has no compatible table, PayNote can create one there.
-5. Use **Update on Notion** on a payment, or **Update all** for a month. Check the Notion page to confirm the results.
+5. Complete payments as usual; eligible records sync automatically. Check each payment card's status. If a record was deleted in Notion, its card offers **Update on Notion** to add it back.
 
-The standard expense table uses **Used for..**, **Amount**, **Date**, and **Category**. PayNote does not delete data from Notion.
+The standard expense table uses **Used for..**, **Amount**, **Date**, and **Category**. Deleting a record from Notion is available from the payment-history delete action.
 
 ## Permissions
 

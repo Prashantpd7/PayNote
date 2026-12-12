@@ -10,8 +10,8 @@
         </LinearLayout>
     </LinearLayout>
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:gravity="center_vertical">
-        <ImageButton android:id="@+id/deleteExpense" android:layout_width="40dp" android:layout_height="40dp" android:layout_marginEnd="8dp" android:src="@drawable/ic_delete" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Delete payment" android:padding="9dp" android:scaleType="fitCenter" />
-        <Button android:id="@+id/editExpense" android:layout_width="0dp" android:layout_weight="1" android:layout_height="40dp" android:minHeight="40dp" android:textSize="14sp" android:text="Edit" android:textAllCaps="false"/>
-        <Button android:id="@+id/updateExpense" android:layout_width="0dp" android:layout_weight="2" android:layout_height="40dp" android:minHeight="40dp" android:textSize="14sp" android:text="Update on Notion" android:textAllCaps="false"/>
+        <ImageButton android:id="@+id/deleteExpense" android:layout_width="44dp" android:layout_height="44dp" android:layout_marginEnd="6dp" android:src="@drawable/ic_delete" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Delete payment" android:padding="10dp" android:scaleType="fitCenter" />
+        <Button android:id="@+id/updateExpense" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="44dp" android:textSize="13sp" android:text="Status unknown — tap the pencil to confirm" android:textAllCaps="false" android:gravity="center" android:paddingHorizontal="12dp" android:paddingVertical="8dp" android:maxLines="2" android:ellipsize="end" android:background="@drawable/notion_waiting" android:stateListAnimator="@null" android:elevation="0dp" />
+        <ImageButton android:id="@+id/editExpense" android:layout_width="44dp" android:layout_height="44dp" android:layout_marginStart="6dp" android:src="@drawable/ic_edit" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="Edit payment" android:padding="10dp" android:scaleType="fitCenter" />
     </LinearLayout>
 </LinearLayout>

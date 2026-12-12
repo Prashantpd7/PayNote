@@ -8,6 +8,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -37,15 +39,32 @@ class MainActivity : ComponentActivity() {
     private lateinit var pay: Button
     private lateinit var export: Button
     private lateinit var history: History
+    private data class PendingPayment(
+        val payee: Payee,
+        val amount: Long,
+        val note: String,
+        val category: String,
+        val extra: String,
+        val upiApp: String,
+        val createdAt: Long,
+        val committedId: Long = 0L
+    )
+
     private var selected: Payee? = null
-    private var pending = 0L
+    private var pendingAttempt: PendingPayment? = null
+    private var awaitingExternalApp = false
     private lateinit var expenses: ExpenseUi
     private lateinit var fields: ExpenseFields
     private var fieldSchema = ""
-    private var notificationRow = 0L
-    private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it && notificationRow > 0) expenseNotification(this,notificationRow)
-        notificationRow = 0
+    private var networkRegistered = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing && ::expenses.isInitialized) {
+                    expenses.syncPending()
+                }
+            }
+        }
     }
 
     private enum class Page { HOME, SCAN, NUMBER, PAY, HISTORY }
@@ -55,6 +74,8 @@ class MainActivity : ComponentActivity() {
     private var senderLabel = ""
     private var cameraRequested = false
     private var upiApp: UpiApp? = null
+    internal var lastDeleteOptionsDialog: AlertDialog? = null
+    internal var lastDeleteConfirmationDialog: AlertDialog? = null
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (page == Page.SCAN) {
             if (granted) camera.start() else hint("Allow camera access or pick a QR image.")
@@ -71,27 +92,32 @@ class MainActivity : ComponentActivity() {
     private val storagePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) exportPdf() else toast("Downloads permission is needed to save the PDF.")
     }
-    private val paymentResult = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        val status = returnedStatus(it.data?.getStringExtra("response"))
-        val returnedId = pending
-        if (pending != 0L) {
+    private val paymentResult = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val status = returnedStatus(result.data?.getStringExtra("response"))
+        val attempt = pendingAttempt ?: return@registerForActivityResult
+        var returnedId = attempt.committedId
+        if (returnedId == 0L) {
+            if (result.resultCode == RESULT_OK || status != null) {
+                returnedId = commitPendingAttempt(status ?: Status.UNKNOWN)
+            } else {
+                // Keep pendingAttempt until onStop() (if leaving for a singleTask app) or
+                // onResume() (if the user cancelled the chooser without leaving PayNote).
+                return@registerForActivityResult
+            }
+        } else if (status != null && status != Status.UNKNOWN) {
             try {
-                db.setStatus(pending, status ?: Status.UNKNOWN)
-            } catch (e: android.database.SQLException) {
+                db.setStatus(returnedId, status)
+            } catch (_: android.database.SQLException) {
                 toast("Could not update payment. Check its status in history.")
             }
         }
-        pending = 0
+        awaitingExternalApp = false
+        pendingAttempt = null
         pay.isEnabled = true
         updatePayState()
         refresh()
-        if (returnedId > 0 && status == Status.SUCCESS) {
-            notificationRow = returnedId
-            if (Build.VERSION.SDK_INT >= 33 && !allowed(Manifest.permission.POST_NOTIFICATIONS))
-                notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            else expenseNotification(this,returnedId)
-            AlertDialog.Builder(this).setTitle("Payment successful — Update on Notion?")
-                .setNegativeButton("Not now",null).setPositiveButton("Update on Notion") { _,_ -> expenses.sync(listOf(returnedId)) }.show().shade()
+        if (returnedId > 0 && status != null && status != Status.UNKNOWN) {
+            expenses.autoSync(listOf(returnedId))
         }
     }
 
@@ -116,10 +142,22 @@ class MainActivity : ComponentActivity() {
         findViewById<Button>(R.id.notion).setOnClickListener { expenses.connect() }
         renderFields(savedInstanceState?.getString("draftCategory").orEmpty(),JSONObject(savedInstanceState?.getString("draftExtra") ?: "{}"))
         savedInstanceState?.let {
-            notificationRow = it.getLong("notificationRow")
             val id = it.getString("upi")
             if (id != null) selected = Payee(id, it.getString("name") ?: id)
-            pending = it.getLong("pending")
+            val pendingId = it.getString("pendingPayeeId")
+            if (pendingId != null) {
+                pendingAttempt = PendingPayment(
+                    payee = Payee(pendingId, it.getString("pendingPayeeName") ?: pendingId),
+                    amount = it.getLong("pendingAmount"),
+                    note = it.getString("pendingNote").orEmpty(),
+                    category = it.getString("pendingCategory").orEmpty(),
+                    extra = it.getString("pendingExtra") ?: "{}",
+                    upiApp = it.getString("pendingUpiApp").orEmpty(),
+                    createdAt = it.getLong("pendingCreatedAt"),
+                    committedId = it.getLong("pendingCommittedId")
+                )
+            }
+            awaitingExternalApp = it.getBoolean("awaitingExternalApp")
             page = Page.valueOf(it.getString("page") ?: Page.HOME.name)
             report = ReportRange(it.getString("from")?.let(LocalDate::parse), it.getString("until")?.let(LocalDate::parse))
             senderLabel = it.getString("sender").orEmpty()
@@ -143,7 +181,7 @@ class MainActivity : ComponentActivity() {
         findViewById<EditText>(R.id.mobile).setOnEditorActionListener { _, action, _ ->
             if (action == EditorInfo.IME_ACTION_DONE) { checkNumber(); true } else false
         }
-        pay.isEnabled = pending == 0L
+        pay.isEnabled = pendingAttempt == null
         val watcher = object : android.text.TextWatcher {
             override fun afterTextChanged(s: android.text.Editable?) { updatePayState() }
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -168,8 +206,48 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        registerNetworkRetry()
         expenses.refresh(silent = true)
+        expenses.syncPending()
         refresh()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val attempt = pendingAttempt ?: return
+        if (attempt.committedId > 0L) {
+            pendingAttempt = null
+            awaitingExternalApp = false
+            pay.isEnabled = true
+            updatePayState()
+            refresh()
+        } else {
+            // Returned without leaving PayNote (for example, cancelled the chooser sheet).
+            clearPending()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        unregisterNetworkRetry()
+        if (awaitingExternalApp && pendingAttempt?.committedId == 0L) {
+            commitPendingAttempt()
+        }
+    }
+
+    private fun registerNetworkRetry() {
+        if (networkRegistered) return
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        if (runCatching { cm.registerDefaultNetworkCallback(networkCallback) }.isSuccess) {
+            networkRegistered = true
+        }
+    }
+
+    private fun unregisterNetworkRetry() {
+        if (!networkRegistered) return
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(networkCallback) }
+        networkRegistered = false
     }
 
     private fun renderFields(category: String = "", extras: JSONObject = JSONObject()) {
@@ -197,7 +275,7 @@ class MainActivity : ComponentActivity() {
      *  tap can mark the empty sections in red. */
     private fun updatePayState() {
         if (!::pay.isInitialized) return
-        pay.alpha = if (pending == 0L && formReady()) 1f else 0.45f
+        pay.alpha = if (pendingAttempt == null && formReady()) 1f else 0.45f
     }
 
     private fun show(next: Page, restoring: Boolean = false) {
@@ -276,7 +354,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun initiate() {
-        if (pending != 0L) return
+        if (pendingAttempt != null) return
         val recipient = selected ?: return toast("Scan a UPI QR code or enter a payee first.")
         // Every section must be filled. Empty ones get a red mark.
         var ready = true
@@ -298,28 +376,34 @@ class MainActivity : ComponentActivity() {
         val paid = paise!!
         val message = note.text.toString()
         val app = upiApp ?: UpiApps.selected(this).also { upiApp = it }
-        pending = try {
-            db.record(recipient, paid, message, fields.category, fields.extras().toString(), app?.name.orEmpty())
-        } catch (e: android.database.SQLException) {
-            return toast("Could not save this payment. Please try again.")
-        }
+        pendingAttempt = PendingPayment(
+            payee = recipient,
+            amount = paid,
+            note = message,
+            category = fields.category,
+            extra = fields.extras().toString(),
+            upiApp = app?.name.orEmpty(),
+            createdAt = System.currentTimeMillis()
+        )
+        awaitingExternalApp = false
         pay.isEnabled = false
         updatePayState()
-        refresh()
         if (recipient.isMobile) {
             payByNumber(recipient, app)
             return
         }
         val uri = recipient.paymentUri(paid, message)
         if (app == null) return fallback(uri, recipient)
-        val direct = Intent(Intent.ACTION_VIEW, uri).setPackage(app.pkg)
-        try {
-            paymentResult.launch(direct)
-        } catch (e: ActivityNotFoundException) {
-            fallback(uri, recipient)
-        } catch (e: SecurityException) {
-            fallback(uri, recipient)
+        for (direct in UpiApps.paymentIntents(app, uri)) {
+            if (direct.resolveActivity(packageManager) == null) continue
+            try {
+                launchExternalPayment(direct)
+                return
+            } catch (_: ActivityNotFoundException) {
+            } catch (_: SecurityException) {
+            }
         }
+        appNotOpened(app, uri, recipient)
     }
 
     /** Shows the saved UPI app on the pay button. */
@@ -360,39 +444,115 @@ class MainActivity : ComponentActivity() {
     // is copied to the clipboard in the background and PhonePe is opened. Nothing on screen
     // explains the copy: there is no "copy number" page.
     private fun payByNumber(recipient: Payee, app: UpiApp?) {
-        // The payment row is already saved by initiate(). Copy, then open the chosen UPI app.
+        // Copy the mobile number, then open the chosen UPI app. History is recorded only after leaving PayNote.
         (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
             .setPrimaryClip(ClipData.newPlainText(recipient.identifierLabel, recipient.id))
         if (app == null) return numberNotOpened("No UPI app found",
             "The mobile number is copied. Install PhonePe, Google Pay or another UPI app in Play Store, then pay.")
         val launch = packageManager.getLaunchIntentForPackage(app.pkg)
-        // An app that does not open is not a payment failure: keep the saved row as Unknown.
         if (launch == null) return numberNotOpened("${app.name} did not open",
-            "${app.name} could not open. The mobile number is copied. This payment is saved in History.")
+            "${app.name} could not open. The mobile number is copied.")
         try {
-            paymentResult.launch(launch)
+            launchExternalPackage(launch)
         } catch (e: ActivityNotFoundException) {
-            numberNotOpened("${app.name} did not open", "The mobile number is copied. This payment is saved in History.")
+            numberNotOpened("${app.name} did not open", "The mobile number is copied. ${app.name} could not open.")
         } catch (e: SecurityException) {
-            numberNotOpened("${app.name} did not open", "The mobile number is copied. This payment is saved in History.")
+            numberNotOpened("${app.name} did not open", "The mobile number is copied. ${app.name} could not open.")
         }
     }
 
-    private fun numberNotOpened(title: String, message: String) {
-        val id = pending
-        if (id != 0L) {
-            try {
-                db.setStatus(id, Status.UNKNOWN)
-            } catch (e: android.database.SQLException) {
-                // The row stays saved either way.
-            }
+    private fun launchExternalPackage(intent: Intent) {
+        awaitingExternalApp = true
+        try {
+            startActivity(intent)
+        } catch (e: RuntimeException) {
+            awaitingExternalApp = false
+            throw e
         }
-        pending = 0
+    }
+
+    private fun launchExternalPayment(intent: Intent) {
+        awaitingExternalApp = true
+        try {
+            paymentResult.launch(intent)
+        } catch (e: RuntimeException) {
+            awaitingExternalApp = false
+            throw e
+        }
+    }
+
+    private fun commitPendingAttempt(resultStatus: Status = Status.UNKNOWN): Long {
+        val attempt = pendingAttempt ?: return 0L
+        return try {
+            val id = db.record(
+                payee = attempt.payee,
+                paise = attempt.amount,
+                note = attempt.note,
+                category = attempt.category,
+                extra = attempt.extra,
+                upiApp = attempt.upiApp,
+                time = attempt.createdAt,
+                resultStatus = resultStatus
+            )
+            awaitingExternalApp = false
+            pendingAttempt = attempt.copy(committedId = id)
+            show(Page.HISTORY)
+            if (resultStatus != Status.FAILED) {
+                expenses.autoSync(listOf(id))
+            }
+            id
+        } catch (_: android.database.SQLException) {
+            toast("Could not save this payment. Check your storage and try again.")
+            0L
+        }
+    }
+
+    private fun clearPending() {
+        awaitingExternalApp = false
+        pendingAttempt = null
         pay.isEnabled = true
         updatePayState()
         refresh()
+    }
+
+    private fun numberNotOpened(title: String, message: String) {
+        clearPending()
         AlertDialog.Builder(this).setTitle(title).setMessage(message)
             .setPositiveButton("OK", null).show().shade()
+    }
+
+    private fun appNotOpened(app: UpiApp, uri: Uri, recipient: Payee) {
+        val enabled = UpiApps.isEnabled(this, app.pkg)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (enabled) "${app.name} could not open this payment" else "${app.name} is turned off or sleeping")
+            .setMessage(
+                if (enabled) "${app.name} did not accept the direct UPI payment link on this phone. You can open ${app.name} with the UPI ID copied, or choose another UPI app."
+                else "${app.name} cannot open payment links while it is disabled or in deep sleep. Open App settings to enable it, or choose another UPI app."
+            )
+            .setNeutralButton("Other UPI apps") { _, _ -> fallback(uri, recipient) }
+            .setNegativeButton("Cancel") { _, _ -> clearPending() }
+            .setOnCancelListener { clearPending() }
+        if (!enabled) {
+            dialog.setPositiveButton("App settings") { _, _ ->
+                clearPending()
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", app.pkg, null)))
+                }.onFailure { toast("Open App settings for ${app.name} to enable it.") }
+            }
+        } else {
+            packageManager.getLaunchIntentForPackage(app.pkg)?.let { launch ->
+                dialog.setPositiveButton("Open ${app.name}") { _, _ ->
+                    copyId(recipient)
+                    try {
+                        launchExternalPackage(launch)
+                    } catch (_: RuntimeException) {
+                        clearPending()
+                        toast("Could not open ${app.name}.")
+                    }
+                }
+            }
+        }
+        dialog.show().shade()
     }
 
     private fun fallback(uri: Uri, recipient: Payee) {
@@ -400,12 +560,9 @@ class MainActivity : ComponentActivity() {
         val generic = Intent(Intent.ACTION_VIEW, uri)
         try {
             if (generic.resolveActivity(packageManager) == null) throw ActivityNotFoundException()
-            paymentResult.launch(Intent.createChooser(generic, "Pay using UPI"))
+            launchExternalPayment(Intent.createChooser(generic, "Pay using UPI"))
         } catch (e: RuntimeException) {
-            db.setStatus(pending, Status.FAILED)
-            pending = 0
-            pay.isEnabled = true
-            refresh()
+            clearPending()
             toast("No UPI app available. ${recipient.identifierLabel} copied.")
         }
     }
@@ -416,13 +573,70 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun confirmDelete(row: Payment) {
-        AlertDialog.Builder(this).setTitle("Delete this payment?")
-            .setMessage("${row.payee.name} · ₹${decimal(row.amount)} will be removed from history. Notion is not changed.")
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        val options = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(4), dp(24), 0)
+        }
+        val fromNotion = CheckBox(this).apply {
+            text = "Delete from Notion"
+            minHeight = dp(48)
+        }
+        val fromApp = CheckBox(this).apply {
+            text = "Delete from PayNote"
+            minHeight = dp(48)
+        }
+        options.addView(fromNotion, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        options.addView(fromApp, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Delete payment")
+            .setMessage("Choose where to delete this payment.")
+            .setView(options)
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Delete") { _, _ ->
-                db.delete(row.id)
-                refresh()
-            }.show().shade()
+            .setPositiveButton("Continue", null)
+            .create()
+        lastDeleteOptionsDialog = dialog
+        dialog.setOnShowListener {
+            val continueButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            fun updateContinueState() {
+                continueButton.isEnabled = fromNotion.isChecked || fromApp.isChecked
+            }
+            fromNotion.setOnCheckedChangeListener { _, _ -> updateContinueState() }
+            fromApp.setOnCheckedChangeListener { _, _ -> updateContinueState() }
+            updateContinueState()
+            continueButton.setOnClickListener {
+                val deleteFromNotion = fromNotion.isChecked
+                val deleteFromApp = fromApp.isChecked
+                dialog.dismiss()
+                confirmDelete(row, deleteFromNotion, deleteFromApp)
+            }
+        }
+        dialog.show()
+        dialog.shade()
+    }
+
+    private fun confirmDelete(row: Payment, fromNotion: Boolean, fromApp: Boolean) {
+        val message = when {
+            fromNotion && fromApp -> "This payment will be deleted from Notion and PayNote."
+            fromNotion -> "This payment will be deleted from Notion and kept in PayNote."
+            else -> "This payment will be deleted from PayNote and kept in Notion."
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Confirm deletion?")
+            .setMessage(message)
+            .setNegativeButton("No", null)
+            .setPositiveButton("Yes, delete") { _, _ ->
+                expenses.deletePayment(row, fromNotion, fromApp)
+            }
+            .create()
+        lastDeleteConfirmationDialog = dialog
+        dialog.show()
+        dialog.shade()
     }
 
     /** Every detail of one payment, shown when the card is tapped. */
@@ -450,7 +664,13 @@ class MainActivity : ComponentActivity() {
         add(p.payee.identifierLabel, p.payee.id)
         add("Date and time", dateTime(p.time))
         add("UPI app", p.upiApp.ifBlank { "App not recorded" })
-        add("Notion", if (p.notionSynced) "Updated on Notion" else "Not updated")
+        add("Status", p.status.name.lowercase(Locale.ENGLISH).replaceFirstChar { it.uppercase() })
+        add("Notion", when {
+            p.notionSynced -> "Updated on Notion ✓"
+            p.notionRemoved -> "Not on Notion"
+            p.syncError.isNotBlank() -> p.syncError
+            else -> "Not updated"
+        })
         AlertDialog.Builder(this).setTitle("Payment details")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Close", null).show().shade()
@@ -528,10 +748,20 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putString("draftCategory",fields.category)
         outState.putString("draftExtra",fields.extras().toString())
-        outState.putLong("notificationRow",notificationRow)
         outState.putString("upi", selected?.id)
         outState.putString("name", selected?.name)
-        outState.putLong("pending", pending)
+        pendingAttempt?.let {
+            outState.putString("pendingPayeeId", it.payee.id)
+            outState.putString("pendingPayeeName", it.payee.name)
+            outState.putLong("pendingAmount", it.amount)
+            outState.putString("pendingNote", it.note)
+            outState.putString("pendingCategory", it.category)
+            outState.putString("pendingExtra", it.extra)
+            outState.putString("pendingUpiApp", it.upiApp)
+            outState.putLong("pendingCreatedAt", it.createdAt)
+            outState.putLong("pendingCommittedId", it.committedId)
+        }
+        outState.putBoolean("awaitingExternalApp", awaitingExternalApp)
         outState.putString("page", page.name)
         outState.putString("from", report.from?.toString())
         outState.putString("until", report.through?.toString())
@@ -540,6 +770,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        unregisterNetworkRetry()
+        expenses.stopRetries()
         camera.close()
         db.close()
         super.onDestroy()
@@ -553,7 +785,12 @@ class MainActivity : ComponentActivity() {
         private var groups = emptyMap<YearMonth,List<Payment>>()
         fun reload(payments: List<Payment>) {
             rows = payments
-            groups = rows.groupBy { YearMonth.from(LocalDate.parse(it.localDate)) }.toSortedMap(reverseOrder())
+            groups = rows.groupBy { row ->
+                val date = runCatching { LocalDate.parse(row.localDate) }.getOrElse {
+                    java.time.Instant.ofEpochMilli(row.time).atZone(ZoneId.systemDefault()).toLocalDate()
+                }
+                YearMonth.from(date)
+            }.toSortedMap(reverseOrder())
             entries = buildList {
                 for ((month,group) in groups) { add(month); addAll(group) }
             }
@@ -572,58 +809,121 @@ class MainActivity : ComponentActivity() {
                 val sum = group.sumOf { java.math.BigDecimal.valueOf(it.amount,2) }
                 val density = resources.displayMetrics.density
                 fun dp(value: Int) = (value * density).toInt()
-                val eligible = group.filter { !it.notionSynced }.map { it.id }
                 return this@MainActivity.column().apply {
                     setPadding(0, dp(16), 0, dp(8))
-                    // Month and its total on the left, one small button on the right.
                     addView(LinearLayout(context).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = android.view.Gravity.CENTER_VERTICAL
                         addView(TextView(context).apply {
-                            text = "$month   ·   ₹${sum.setScale(2).toPlainString()}"
+                            text = month
                             textSize = 15f
                             setTextColor(android.graphics.Color.parseColor("#5A6F67"))
                             setTypeface(typeface, android.graphics.Typeface.BOLD)
                         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                        addView(Button(context).apply {
-                            text = "Update all"
-                            textSize = 12f
-                            isAllCaps = false
-                            minWidth = 0
-                            minHeight = 0
-                            setPadding(dp(16), 0, dp(16), 0)
-                            setTextColor(android.graphics.Color.parseColor("#104D40"))
-                            setBackgroundResource(R.drawable.card)
-                            stateListAnimator = null
-                            layoutParams = LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.WRAP_CONTENT, dp(34))
-                            isEnabled = eligible.isNotEmpty() && !expenses.monthBusy
-                            setOnClickListener { expenses.syncMonth(eligible) }
-                        })
+                        addView(TextView(context).apply {
+                            text = "₹${sum.setScale(2).toPlainString()}"
+                            textSize = 15f
+                            gravity = android.view.Gravity.END
+                            setTextColor(android.graphics.Color.parseColor("#5A6F67"))
+                            setTypeface(typeface, android.graphics.Typeface.BOLD)
+                        }, LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                        ))
                     }, LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
                 }
             }
             val view = convertView ?: LayoutInflater.from(parent.context).inflate(R.layout.payment_row, parent, false)
             val row = item as Payment
-            // Once the card is on Notion it is finished: the update button stays, switched off.
-            val editButton = view.findViewById<Button>(R.id.editExpense)
+            val editButton = view.findViewById<ImageButton>(R.id.editExpense)
             val updateButton = view.findViewById<Button>(R.id.updateExpense)
-            editButton.visibility = if (row.notionSynced) View.GONE else View.VISIBLE
+            editButton.visibility = View.VISIBLE
             editButton.setOnClickListener { expenses.editor(row) }
-            view.findViewById<ImageButton>(R.id.deleteExpense).setOnClickListener { confirmDelete(row) }
-            updateButton.apply {
-                // Only this card shows "Working…" while it updates.
-                text = when {
-                    row.notionSynced -> "Updated on Notion"
-                    expenses.syncing(row.id) -> "Working…"
-                    else -> "Update on Notion"
-                }
-                isEnabled = !row.notionSynced && !expenses.syncing(row.id)
-                setOnClickListener { expenses.sync(listOf(row.id)) }
+            view.findViewById<ImageButton>(R.id.deleteExpense).apply {
+                contentDescription = "Delete payment"
+                isEnabled = !expenses.syncing(row.id)
+                setOnClickListener { confirmDelete(row) }
             }
-            // An updated card has a very light green border. Others stay plain.
-            view.setBackgroundResource(if (row.notionSynced) R.drawable.card_done else R.drawable.card)
+            updateButton.apply {
+                val syncingNow = expenses.syncing(row.id)
+                val missing = if (row.status != Status.FAILED && !row.notionSynced && !row.notionRemoved)
+                    missingExpenseField(row, expenses.api.schema) else null
+                val colorHex: String
+                var backgroundRes = R.drawable.notion_waiting
+                var clickable = false
+                var action: (() -> Unit)? = null
+                text = when {
+                    syncingNow -> {
+                        colorHex = "#8A5A00"
+                        backgroundRes = R.drawable.notion_waiting
+                        "Updating on Notion…"
+                    }
+                    row.notionSynced -> {
+                        colorHex = "#096343"
+                        backgroundRes = R.drawable.notion_updated
+                        "Updated on Notion ✓"
+                    }
+                    row.notionRemoved -> {
+                        if (row.status != Status.FAILED) {
+                            colorHex = "#A14F4F"
+                            backgroundRes = R.drawable.notion_attention
+                            clickable = true
+                            action = { expenses.addToNotion(row) }
+                            "Update on Notion"
+                        } else {
+                            colorHex = "#A14F4F"
+                            backgroundRes = R.drawable.notion_attention
+                            "Not on Notion"
+                        }
+                    }
+                    row.status == Status.FAILED -> {
+                        colorHex = "#A43334"
+                        backgroundRes = R.drawable.notion_attention
+                        if (!row.notionPageId.isNullOrBlank()) {
+                            clickable = true
+                            action = { expenses.sync(listOf(row.id)) }
+                            row.syncError.ifBlank { "Removing from Notion…" }
+                        } else {
+                            "Payment failed"
+                        }
+                    }
+                    !expenses.api.connected -> {
+                        colorHex = "#8A5A00"
+                        clickable = true
+                        action = { expenses.connect() }
+                        if (expenses.api.hasKey) "Waiting — finish Notion setup" else "Waiting — connect Notion to update"
+                    }
+                    missing != null -> {
+                        colorHex = "#A43334"
+                        backgroundRes = R.drawable.notion_attention
+                        clickable = true
+                        action = { expenses.editor(row) }
+                        "$missing is not filled."
+                    }
+                    row.syncError.isNotBlank() -> {
+                        colorHex = "#A43334"
+                        backgroundRes = R.drawable.notion_attention
+                        clickable = true
+                        action = { expenses.sync(listOf(row.id)) }
+                        row.syncError
+                    }
+                    else -> {
+                        colorHex = "#8A5A00"
+                        clickable = true
+                        action = { expenses.sync(listOf(row.id)) }
+                        "Waiting to update on Notion…"
+                    }
+                }
+                setTextColor(android.graphics.Color.parseColor(colorHex))
+                setBackgroundResource(backgroundRes)
+                gravity = android.view.Gravity.CENTER
+                isEnabled = clickable
+                isClickable = clickable
+                setOnClickListener { action?.invoke() }
+            }
+            view.setBackgroundResource(
+                if (row.notionSynced) R.drawable.card_done else R.drawable.card_attention
+            )
             // The card shows only the reason, the amount, the time and the app.
             // A tap on this part opens the full details.
             view.findViewById<View>(R.id.rowTap).setOnClickListener { details(row) }

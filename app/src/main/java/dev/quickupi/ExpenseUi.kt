@@ -3,6 +3,8 @@ package dev.quickupi
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.widget.*
 import org.json.JSONObject
@@ -17,9 +19,10 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
     // Rows that are updating right now. Only these rows show "Working…".
     private val syncingIds = mutableSetOf<Long>()
     fun syncing(id: Long) = id in syncingIds
-    // The month button waits only for its own job, not for a single card.
-    private var monthActive = 0
-    val monthBusy get() = monthActive > 0
+    private val retryHandler = Handler(Looper.getMainLooper())
+    private var retryDelayMs = 5_000L
+    private val retryRunnable = Runnable { syncPending() }
+    internal var lastEditorDialog: AlertDialog? = null
 
     fun status() {
         val ok = api.connected
@@ -113,6 +116,7 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
     private fun checked() {
         runQuiet({ api.refresh(); api.verify(db) }) {
             Toast.makeText(activity, "Checked the Notion page.", Toast.LENGTH_SHORT).show()
+            syncPending()
         }
     }
 
@@ -124,8 +128,10 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
             activity.runOnUiThread {
                 if (!activity.isDestroyed && !activity.isFinishing) {
                     active--
-                    // A failed check means the connection is not usable now.
-                    if (result.isFailure) api.markUnready()
+                    val error = result.exceptionOrNull()
+                    if (error != null && error !is java.io.IOException && !(error is ApiFailure && error.code == 0)) {
+                        api.markUnready()
+                    }
                     result.onSuccess(done)
                     status()
                     changed()
@@ -138,6 +144,7 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
             .setMessage("Your payments stay in this app. Notion is not changed.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Disconnect") { _,_ ->
+                stopRetries()
                 api.disconnect()
                 // No page is connected now, so no card can claim it is on Notion.
                 for (p in db.all()) db.setLinked(p.id, null, "")
@@ -197,62 +204,158 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
         } else finishConnect(key,target)
     }
     private fun finishConnect(key: String, target: Destination) {
-        // After connecting, read the table so every card shows its real state.
-        run({ api.connect(key,target); api.verify(db) }) {
-            Toast.makeText(activity,"Connected to your expense table.",Toast.LENGTH_SHORT).show()
+        // After connecting, read the table so every card shows its real state, then auto-sync waiting ones.
+        run({ api.connect(key, target); api.verify(db) }) {
+            Toast.makeText(activity, "Connected to your expense table.", Toast.LENGTH_SHORT).show()
+            syncPending()
         }
     }
+
     fun refresh(silent: Boolean = false) {
         if (!api.hasKey) return
         // Never a pop-up here: the pill is the only status.
         runQuiet({ api.refresh(); api.verify(db) }) {
-            if (!silent) Toast.makeText(activity,"Expense fields refreshed.",Toast.LENGTH_SHORT).show()
+            if (!silent) Toast.makeText(activity, "Expense fields refreshed.", Toast.LENGTH_SHORT).show()
+            syncPending()
         }
     }
+
     fun add(name: String, done: (Boolean) -> Unit) = run({ api.addCategory(name) }) { done(true) }
-    fun sync(ids: List<Long>) = runSync(ids, false)
-    fun syncMonth(ids: List<Long>) = runSync(ids, true)
-    private fun runSync(ids: List<Long>, month: Boolean) {
+    fun sync(ids: List<Long>) = runSync(ids, silent = false)
+    fun autoSync(ids: List<Long>) = runSync(ids, silent = true)
+
+    fun syncPending() {
+        if (!api.connected) return
+        val waiting = db.waitingIds()
+        if (waiting.isNotEmpty()) runSync(waiting, silent = true)
+    }
+
+    fun addToNotion(p: Payment) {
         if (!api.connected) { connect(); return }
+        db.requeueRemoved(p.id)
+        changed()
+        autoSync(listOf(p.id))
+    }
+
+    fun stopRetries() {
+        retryHandler.removeCallbacks(retryRunnable)
+    }
+
+    private fun scheduleInAppRetryIfNeeded() {
+        retryHandler.removeCallbacks(retryRunnable)
+        if (!api.connected || db.waitingIds().isEmpty()) {
+            retryDelayMs = 5_000L
+            return
+        }
+        retryHandler.postDelayed(retryRunnable, retryDelayMs)
+        retryDelayMs = (retryDelayMs * 2).coerceAtMost(60_000L)
+    }
+
+    private fun runSync(ids: List<Long>, silent: Boolean) {
+        if (!api.connected) {
+            if (!silent) connect()
+            return
+        }
         val targets = ids.distinct().filter { it !in syncingIds }
         if (targets.isEmpty()) return
         syncingIds.addAll(targets)
         active++
-        if (month) monthActive++
         status()
         changed()
         expenseWorker.execute {
             val result = runCatching {
-                updateExpenses(activity.applicationContext, targets).also { runCatching { api.verify(db) } }
+                updateExpenses(activity.applicationContext, targets)
             }
             activity.runOnUiThread {
                 if (!activity.isDestroyed && !activity.isFinishing) {
                     active--
-                    if (month) monthActive--
                     syncingIds.removeAll(targets.toSet())
+                    if (result.isSuccess && db.waitingIds().isEmpty()) retryDelayMs = 5_000L
+                    scheduleInAppRetryIfNeeded()
                     status()
-                    // No pop-up when all cards go through: the card border shows it.
-                    result.onSuccess { text -> if ("waiting" in text) message(text) }
-                        .onFailure { message(friendly(it)) }
+                    if (!silent) {
+                        result.onSuccess { text -> if ("waiting" in text) Toast.makeText(activity, text, Toast.LENGTH_LONG).show() }
+                            .onFailure { Toast.makeText(activity, cardSyncMessage(it), Toast.LENGTH_LONG).show() }
+                    }
                     changed()
                 }
             }
         }
     }
 
+    fun deletePayment(p: Payment, fromNotion: Boolean, fromApp: Boolean) {
+        if (syncing(p.id)) {
+            message("Wait for the Notion update to finish before deleting this payment.")
+            return
+        }
+        active++
+        status()
+        changed()
+        expenseWorker.execute {
+            val result = runCatching { dev.quickupi.deletePayment(db, api, p.id, fromNotion, fromApp) }
+            activity.runOnUiThread {
+                if (!activity.isDestroyed && !activity.isFinishing) {
+                    active--
+                    status()
+                    result.onSuccess {
+                        val text = when {
+                            fromNotion && fromApp -> "Deleted from Notion and PayNote."
+                            fromNotion -> "Deleted from Notion. Payment kept in PayNote."
+                            else -> "Deleted from PayNote. Payment kept in Notion."
+                        }
+                        Toast.makeText(activity, text, Toast.LENGTH_SHORT).show()
+                    }.onFailure { message(friendly(it)) }
+                    changed()
+                }
+            }
+        }
+    }
+
+    private fun statusLabel(status: Status): String = when (status) {
+        Status.SUCCESS -> "Success"
+        Status.FAILED -> "Failed"
+        Status.PENDING -> "Pending"
+        Status.UNKNOWN, Status.INITIATED -> "Unknown"
+    }
+
     fun editor(p: Payment) {
         val form = box()
         form.label("Used for..")
-        val reason = form.input(p.note,"Reason")
+        val reason = form.input(p.note, "Reason")
         form.label("Amount (₹)")
-        val amount = form.input(decimal(p.amount),"Amount",InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        val amount = form.input(decimal(p.amount), "Amount", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        form.label("Date")
         var day = p.localDate
         lateinit var date: Button
         date = form.button(day) { activity.datePicker(day) { day = it; date.text = it } }
-        // Order: Used for.. → Amount → Date → Choose category box.
-        val fields = ExpenseFields(activity.column().also(form::addView),api.schema,p.category,JSONObject(p.extra),if(api.connected) ::add else null)
-        val dialog = AlertDialog.Builder(activity).setTitle("Edit payment").setView(ScrollView(activity).apply { addView(form) })
-            .setNegativeButton("Cancel",null).setPositiveButton("Save",null).create()
+        var chosenStatus = p.status
+        // Exact order: Used for.. → Amount (₹) → Date → Choose category box (no label) → Payment status → Extra Notion fields.
+        lateinit var fields: ExpenseFields
+        fields = ExpenseFields(
+            activity.column().also(form::addView),
+            api.schema,
+            p.category,
+            JSONObject(p.extra),
+            if (api.connected) ::add else null,
+            afterCategory = { box ->
+                box.label("Payment status")
+                val statusOptions = listOf(Status.SUCCESS, Status.UNKNOWN, Status.PENDING, Status.FAILED)
+                lateinit var statusButton: Button
+                statusButton = box.button(statusLabel(chosenStatus)) {
+                    AlertDialog.Builder(activity).setTitle("Payment status")
+                        .setItems(statusOptions.map(::statusLabel).toTypedArray()) { _, i ->
+                            chosenStatus = statusOptions[i]
+                            statusButton.text = statusLabel(chosenStatus)
+                        }.show().shade()
+                }
+            }
+        )
+        val dialog = AlertDialog.Builder(activity).setTitle("Edit payment")
+            .setView(ScrollView(activity).apply { addView(form) })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save", null)
+            .create()
+        lastEditorDialog = dialog
         dialog.shade().show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val paise = runCatching { amount.text.toString().toBigDecimal().movePointRight(2).longValueExact() }.getOrNull()
@@ -260,10 +363,29 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
             val zone = ZoneId.systemDefault()
             val originalTime = Instant.ofEpochMilli(p.time).atZone(zone).toLocalTime()
             val timestamp = if (day == p.localDate) p.time else LocalDate.parse(day).atTime(originalTime).atZone(zone).toInstant().toEpochMilli()
-            db.edit(p.copy(note=reason.text.toString(),amount=paise,localDate=day,time=timestamp,
-                category=fields.category,extra=fields.extras().toString()))
+            val updated = p.copy(
+                note = reason.text.toString().trim(),
+                amount = paise,
+                localDate = day,
+                time = timestamp,
+                status = chosenStatus,
+                category = fields.category,
+                extra = fields.extras().toString()
+            )
+            db.edit(updated)
             dialog.dismiss()
+            if (chosenStatus != Status.FAILED) {
+                val missing = missingExpenseField(updated, api.schema)
+                if (missing != null) {
+                    db.markSyncIssue(updated.id, "$missing is not filled.", waiting = false)
+                    changed()
+                    return@setOnClickListener
+                }
+            }
             changed()
+            if (chosenStatus != Status.FAILED || !p.notionPageId.isNullOrBlank()) {
+                autoSync(listOf(updated.id))
+            }
         }
     }
 }
