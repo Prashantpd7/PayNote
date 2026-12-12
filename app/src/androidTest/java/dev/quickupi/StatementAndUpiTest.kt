@@ -1,6 +1,7 @@
 package dev.quickupi
 
 import android.content.Intent
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
@@ -236,6 +237,7 @@ class StatementAndUpiTest {
                     else -> JSONObject()
                 }
             }
+
         }
         try {
             fakeApi.disconnect()
@@ -267,6 +269,67 @@ class StatementAndUpiTest {
         } finally {
             fakeApi.disconnect()
             db.close()
+            context.deleteDatabase("quickupi.db")
+        }
+    }
+
+    @Test
+    fun notionTransactionsAreReadForHistoryWithoutWritingThemToLocalPayments() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase("quickupi.db")
+        val schema = JSONObject()
+            .put("Used for..", JSONObject().put("id", "title-id").put("name", "Used for..").put("type", "title"))
+            .put("Amount", JSONObject().put("id", "amount-id").put("name", "Amount").put("type", "number"))
+            .put("Date", JSONObject().put("id", "date-id").put("name", "Date").put("type", "date"))
+            .put("Category", JSONObject().put("id", "category-id").put("name", "Category").put("type", "select")
+                .put("select", JSONObject().put("options", JSONArray().put(JSONObject().put("name", "Food")))))
+            .put("Tags", JSONObject().put("id", "tags-id").put("name", "Tags").put("type", "rich_text"))
+        context.getSharedPreferences("notion", Context.MODE_PRIVATE).edit()
+            .putString("source", "source-id")
+            .putBoolean("ready", true)
+            .putString("schema", schema.toString())
+            .commit()
+        NotionTokenStore(context).write("test-token")
+
+        var updatePayload: JSONObject? = null
+        val api = object : NotionSync(context) {
+            override fun call(method: String, path: String, key: String, payload: JSONObject?): JSONObject {
+                if (method == "POST" && path == "data_sources/source-id/query") {
+                    val properties = JSONObject()
+                        .put("Used for..", JSONObject().put("title", JSONArray().put(JSONObject().put("plain_text", "Lunch"))))
+                        .put("Amount", JSONObject().put("number", 125.5))
+                        .put("Date", JSONObject().put("date", JSONObject().put("start", "2026-12-12")))
+                        .put("Category", JSONObject().put("select", JSONObject().put("name", "Food")))
+                        .put("Tags", JSONObject().put("rich_text", JSONArray().put(JSONObject().put("plain_text", "Work"))))
+                    return JSONObject().put("results", JSONArray().put(JSONObject().put("id", "remote-page")
+                        .put("properties", properties))).put("has_more", false)
+                }
+                if (method == "PATCH" && path == "pages/remote-page") {
+                    updatePayload = payload
+                    return JSONObject()
+                }
+                error("Unexpected API call: $method $path")
+            }
+        }
+        val db = Payments(context)
+        try {
+            val rows = api.transactions()
+            assertEquals(1, rows.size)
+            assertEquals("Lunch", rows.single().note)
+            assertEquals(12550L, rows.single().amount)
+            assertEquals("Work", JSONObject(rows.single().extra).getString("tags-id"))
+            assertTrue(rows.single().notionOnly)
+            assertEquals(0, db.all().size)
+
+            api.updateTransaction(rows.single().copy(note = "Updated lunch"))
+            assertEquals("Updated lunch", updatePayload!!.getJSONObject("properties")
+                .getJSONObject("title-id").getJSONArray("title").getJSONObject(0)
+                .getJSONObject("text").getString("content"))
+            assertEquals(0, db.all().size)
+        } finally {
+            db.close()
+            api.disconnect()
+            context.getSharedPreferences("notion", Context.MODE_PRIVATE).edit().clear().commit()
             context.deleteDatabase("quickupi.db")
         }
     }

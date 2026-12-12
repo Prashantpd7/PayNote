@@ -23,6 +23,8 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
     private var retryDelayMs = 5_000L
     private val retryRunnable = Runnable { syncPending() }
     internal var lastEditorDialog: AlertDialog? = null
+    var notionPayments: List<Payment> = emptyList()
+        private set
 
     fun status() {
         val ok = api.connected
@@ -114,7 +116,8 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
 
     /** Read Notion again in the background. The pill shows the result. */
     private fun checked() {
-        runQuiet({ api.refresh(); api.verify(db) }) {
+        runQuiet({ api.refresh(); api.verify(db); api.transactions() }) {
+            notionPayments = it
             Toast.makeText(activity, "Checked the Notion page.", Toast.LENGTH_SHORT).show()
             syncPending()
         }
@@ -146,6 +149,7 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
             .setPositiveButton("Disconnect") { _,_ ->
                 stopRetries()
                 api.disconnect()
+                notionPayments = emptyList()
                 // No page is connected now, so no card can claim it is on Notion.
                 for (p in db.all()) db.setLinked(p.id, null, "")
                 status()
@@ -205,7 +209,8 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
     }
     private fun finishConnect(key: String, target: Destination) {
         // After connecting, read the table so every card shows its real state, then auto-sync waiting ones.
-        run({ api.connect(key, target); api.verify(db) }) {
+        run({ api.connect(key, target); api.verify(db); api.transactions() }) {
+            notionPayments = it
             Toast.makeText(activity, "Connected to your expense table.", Toast.LENGTH_SHORT).show()
             syncPending()
         }
@@ -214,7 +219,8 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
     fun refresh(silent: Boolean = false) {
         if (!api.hasKey) return
         // Never a pop-up here: the pill is the only status.
-        runQuiet({ api.refresh(); api.verify(db) }) {
+        runQuiet({ api.refresh(); api.verify(db); api.transactions() }) {
+            notionPayments = it
             if (!silent) Toast.makeText(activity, "Expense fields refreshed.", Toast.LENGTH_SHORT).show()
             syncPending()
         }
@@ -284,6 +290,34 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
     }
 
     fun deletePayment(p: Payment, fromNotion: Boolean, fromApp: Boolean) {
+        if (p.notionOnly) {
+            if (!fromNotion || fromApp) {
+                message("Notion transactions are cloud-only. Choose Delete from Notion to remove this transaction.")
+                return
+            }
+            active++
+            status()
+            changed()
+            expenseWorker.execute {
+                val result = runCatching {
+                    check(api.connected) { "Connect to Notion before deleting this payment there." }
+                    api.trashTransaction(requireNotNull(p.notionPageId))
+                    api.transactions()
+                }
+                activity.runOnUiThread {
+                    if (!activity.isDestroyed && !activity.isFinishing) {
+                        active--
+                        status()
+                        result.onSuccess {
+                            notionPayments = it
+                            Toast.makeText(activity, "Deleted from Notion.", Toast.LENGTH_SHORT).show()
+                        }.onFailure { message(friendly(it)) }
+                        changed()
+                    }
+                }
+            }
+            return
+        }
         if (syncing(p.id)) {
             message("Wait for the Notion update to finish before deleting this payment.")
             return
@@ -337,7 +371,7 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
             p.category,
             JSONObject(p.extra),
             if (api.connected) ::add else null,
-            afterCategory = { box ->
+            afterCategory = if (p.notionOnly) null else { box ->
                 box.label("Payment status")
                 val statusOptions = listOf(Status.SUCCESS, Status.UNKNOWN, Status.PENDING, Status.FAILED)
                 lateinit var statusButton: Button
@@ -372,6 +406,13 @@ internal class ExpenseUi(private val activity: Activity, private val db: Payment
                 category = fields.category,
                 extra = fields.extras().toString()
             )
+            if (p.notionOnly) {
+                dialog.dismiss()
+                run({ api.updateTransaction(updated); api.transactions() }) {
+                    notionPayments = it
+                }
+                return@setOnClickListener
+            }
             db.edit(updated)
             dialog.dismiss()
             if (chosenStatus != Status.FAILED) {

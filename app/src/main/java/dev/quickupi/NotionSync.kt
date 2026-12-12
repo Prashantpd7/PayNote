@@ -398,6 +398,146 @@ internal open class NotionSync(context: Context) {
         return ordered
     }
 
+    /** Fetch the connected table directly into memory; these rows are never written to Payments. */
+    fun transactions(): List<Payment> {
+        val currentSchema = schema
+        val rows = list("data_sources/$source/query", token, JSONObject())
+        val ordered = rows.filterNot { it.optBoolean("in_trash") }
+        return ordered.mapIndexedNotNull { index, row ->
+            val properties = row.optJSONObject("properties") ?: return@mapIndexedNotNull null
+            fun property(name: String): JSONObject? {
+                val field = currentSchema.optJSONObject(name)
+                return properties.optJSONObject(name)
+                    ?: field?.optString("id")?.takeIf(String::isNotBlank)?.let(properties::optJSONObject)
+            }
+            fun richValue(name: String): String {
+                val field = currentSchema.optJSONObject(name) ?: return ""
+                val values = property(name)?.optJSONArray(field.optString("type")) ?: return ""
+                return (0 until values.length()).mapNotNull { i ->
+                    values.optJSONObject(i)?.optString("plain_text")
+                        ?.ifBlank { values.optJSONObject(i)?.optJSONObject("text")?.optString("content").orEmpty() }
+                }.joinToString("")
+            }
+
+            val rawDate = property("Date")?.optJSONObject("date")?.optString("start").orEmpty()
+            val localDate = rawDate.take(10).takeIf {
+                runCatching { java.time.LocalDate.parse(it) }.isSuccess
+            }.orEmpty()
+            val dateTime = if (rawDate.contains('T')) runCatching {
+                java.time.Instant.parse(rawDate).toEpochMilli()
+            }.getOrNull() else null
+            val timestamp = dateTime ?: localDate.takeIf(String::isNotBlank)?.let {
+                java.time.LocalDate.parse(it).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            } ?: runCatching { java.time.Instant.parse(row.optString("created_time")).toEpochMilli() }
+                .getOrDefault(0L)
+
+            val amountProperty = property("Amount")
+            val paise = if (amountProperty == null || amountProperty.isNull("number")) 0L
+                else Math.round(amountProperty.optDouble("number") * 100.0)
+            val category = property("Category")?.optJSONObject("select")?.optString("name").orEmpty()
+            val extra = JSONObject()
+            for (field in currentSchema.extraFields()) {
+                val id = field.optString("id")
+                val name = field.optString("name")
+                val type = field.optString("type")
+                val sourceProperty = property(name) ?: continue
+                val value: Any? = when (type) {
+                    "rich_text" -> sourceProperty.optJSONArray("rich_text")?.let { values ->
+                        (0 until values.length()).mapNotNull { values.optJSONObject(it)?.optString("plain_text") }
+                            .joinToString("")
+                    }
+                    "number" -> if (sourceProperty.isNull("number")) null else sourceProperty.optDouble("number").toString()
+                    "select" -> sourceProperty.optJSONObject("select")?.optString("name")
+                    "multi_select" -> sourceProperty.optJSONArray("multi_select")?.let { values ->
+                        JSONArray().apply { for (i in 0 until values.length()) put(values.getJSONObject(i).optString("name")) }.toString()
+                    }
+                    "checkbox" -> sourceProperty.optBoolean("checkbox")
+                    "date" -> sourceProperty.optJSONObject("date")?.optString("start")
+                    "url", "email", "phone_number" -> sourceProperty.optString(type)
+                    else -> null
+                }
+                if (value != null) extra.put(id, value)
+            }
+
+            var payee = Payee("", "Notion transaction")
+            var status = Status.UNKNOWN
+            val comment = currentSchema.optJSONObject("Comment")
+            if (comment != null && comment.optString("type") == "rich_text") {
+                val parts = richValue("Comment").split(" · ")
+                if (parts.size >= 2 && parts[1].isNotBlank()) {
+                    payee = Payee(parts[1], parts[0].ifBlank { parts[1] })
+                    parts.lastOrNull()?.let { runCatching { Status.valueOf(it) }.getOrNull() }?.let { status = it }
+                }
+            }
+            Payment(
+                id = -index.toLong() - 1L,
+                payee = payee,
+                amount = paise,
+                note = richValue("Used for.."),
+                time = timestamp,
+                status = status,
+                category = category,
+                notionPageId = row.optString("id").takeIf(String::isNotBlank),
+                notionSynced = true,
+                extra = extra.toString(),
+                source = source,
+                localDate = localDate,
+                notionOnly = true
+            )
+        }
+    }
+
+    /** Update a Notion-owned row in place without creating or changing any local payment. */
+    fun updateTransaction(p: Payment, currentSchema: JSONObject = schema) {
+        val pageId = requireNotNull(p.notionPageId) { "This Notion transaction has no page ID." }
+        fun field(name: String) = currentSchema.getJSONObject(name)
+        val properties = JSONObject()
+        properties.put(field("Used for..").getString("id"), obj("title" to
+            if (p.note.isBlank()) JSONArray() else rich(p.note)))
+        properties.put(field("Amount").getString("id"), obj("number" to
+            if (p.amount <= 0) JSONObject.NULL else p.amount / 100.0))
+        properties.put(field("Date").getString("id"), obj("date" to
+            if (p.localDate.isBlank()) JSONObject.NULL else obj("start" to p.localDate)))
+        properties.put(field("Category").getString("id"), obj("select" to
+            if (p.category.isBlank()) JSONObject.NULL else obj("name" to p.category)))
+
+        val extras = JSONObject(p.extra)
+        for (f in currentSchema.extraFields()) {
+            val id = f.getString("id")
+            val name = f.getString("name")
+            val type = f.getString("type")
+            if (type !in editableTypes || f.isSpecial(currentSchema)) continue
+            val raw = extras.optString(id)
+            val value: Any = when (type) {
+                "rich_text" -> if (raw.isBlank()) JSONArray() else rich(raw)
+                "number" -> if (raw.isBlank()) JSONObject.NULL else
+                    raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: error("$name must be a number.")
+                "select" -> if (raw.isBlank()) JSONObject.NULL else {
+                    require(raw in f.options()) { "Choose a valid $name." }
+                    obj("name" to raw)
+                }
+                "multi_select" -> JSONArray().apply {
+                    val choices = if (raw.isBlank()) JSONArray() else JSONArray(raw)
+                    for (i in 0 until choices.length()) {
+                        val choice = choices.getString(i)
+                        require(choice in f.options()) { "Choose valid $name options." }
+                        put(obj("name" to choice))
+                    }
+                }
+                "checkbox" -> extras.optBoolean(id)
+                "date" -> if (raw.isBlank()) JSONObject.NULL else {
+                    require(runCatching { java.time.LocalDate.parse(raw) }.isSuccess) { "$name must be a date." }
+                    obj("start" to raw)
+                }
+                else -> raw
+            }
+            properties.put(id, obj(type to value))
+        }
+        call("PATCH", "pages/$pageId", payload = obj("properties" to properties))
+    }
+
+    fun trashTransaction(pageId: String) = trashPage(pageId)
+
     fun addCategory(name: String) {
         val field = refresh().getJSONObject("Category")
         val existing = field.getJSONObject("select").getJSONArray("options")

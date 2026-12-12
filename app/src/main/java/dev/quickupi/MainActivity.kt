@@ -26,6 +26,7 @@ import androidx.activity.OnBackPressedCallback
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.concurrent.thread
+import org.json.JSONArray
 import org.json.JSONObject
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -586,7 +587,9 @@ class MainActivity : ComponentActivity() {
         val fromApp = CheckBox(this).apply {
             text = "Delete from PayNote"
             minHeight = dp(48)
+            visibility = if (row.notionOnly) View.GONE else View.VISIBLE
         }
+        fromNotion.isChecked = row.notionOnly
         options.addView(fromNotion, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
@@ -595,7 +598,7 @@ class MainActivity : ComponentActivity() {
         ))
         val dialog = AlertDialog.Builder(this)
             .setTitle("Delete payment")
-            .setMessage("Choose where to delete this payment.")
+            .setMessage(if (row.notionOnly) "This transaction exists only in Notion." else "Choose where to delete this payment.")
             .setView(options)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Continue", null)
@@ -622,6 +625,7 @@ class MainActivity : ComponentActivity() {
 
     private fun confirmDelete(row: Payment, fromNotion: Boolean, fromApp: Boolean) {
         val message = when {
+            row.notionOnly -> "This transaction will be deleted from Notion."
             fromNotion && fromApp -> "This payment will be deleted from Notion and PayNote."
             fromNotion -> "This payment will be deleted from Notion and kept in PayNote."
             else -> "This payment will be deleted from PayNote and kept in Notion."
@@ -660,11 +664,30 @@ class MainActivity : ComponentActivity() {
         add("Reason", p.note)
         add("Amount", "₹${decimal(p.amount)}", true)
         add("Category", p.category)
-        add("Paid to", p.payee.name)
-        add(p.payee.identifierLabel, p.payee.id)
-        add("Date and time", dateTime(p.time))
-        add("UPI app", p.upiApp.ifBlank { "App not recorded" })
-        add("Status", p.status.name.lowercase(Locale.ENGLISH).replaceFirstChar { it.uppercase() })
+        if (!p.notionOnly || p.payee.name != "Notion transaction") {
+            add("Paid to", p.payee.name)
+            if (p.payee.id.isNotBlank()) add(p.payee.identifierLabel, p.payee.id)
+        }
+        add("Date and time", if (p.time == 0L) "" else dateTime(p.time))
+        if (!p.notionOnly || p.upiApp.isNotBlank()) add("UPI app", p.upiApp.ifBlank { "App not recorded" })
+        if (!p.notionOnly || p.status != Status.UNKNOWN) {
+            add("Status", p.status.name.lowercase(Locale.ENGLISH).replaceFirstChar { it.uppercase() })
+        }
+        val extras = runCatching { JSONObject(p.extra) }.getOrDefault(JSONObject())
+        for (field in expenses.api.schema.extraFields()) {
+            val id = field.optString("id")
+            if (!extras.has(id)) continue
+            val raw = extras.opt(id) ?: continue
+            val value = when (field.optString("type")) {
+                "multi_select" -> runCatching {
+                    val values = JSONArray(raw.toString())
+                    (0 until values.length()).joinToString(", ") { values.optString(it) }
+                }.getOrDefault(raw.toString())
+                "checkbox" -> if (raw == true || raw.toString() == "true") "Yes" else "No"
+                else -> raw.toString()
+            }
+            add(field.optString("name"), value)
+        }
         add("Notion", when {
             p.notionSynced -> "Updated on Notion ✓"
             p.notionRemoved -> "Not on Notion"
@@ -677,7 +700,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refresh() {
-        history.reload(db.all())
+        history.reload(db.all(), expenses.notionPayments)
         history.notifyDataSetChanged()
         findViewById<View>(R.id.empty).visibility = if (history.rows.isEmpty()) View.VISIBLE else View.GONE
     }
@@ -783,8 +806,13 @@ class MainActivity : ComponentActivity() {
         var rows = emptyList<Payment>()
         private var entries = emptyList<Any>()
         private var groups = emptyMap<YearMonth,List<Payment>>()
-        fun reload(payments: List<Payment>) {
-            rows = payments
+        fun reload(localPayments: List<Payment>, notionPayments: List<Payment>) {
+            val notionPageIds = notionPayments.mapNotNull { it.notionPageId }.toSet()
+            rows = localPayments.filterNot {
+                it.source == expenses.api.source && it.notionPageId?.let(notionPageIds::contains) == true
+            } +
+                notionPayments
+            rows = rows.sortedWith(compareByDescending<Payment> { it.time }.thenByDescending { it.id })
             groups = rows.groupBy { row ->
                 val date = runCatching { LocalDate.parse(row.localDate) }.getOrElse {
                     java.time.Instant.ofEpochMilli(row.time).atZone(ZoneId.systemDefault()).toLocalDate()
@@ -931,7 +959,8 @@ class MainActivity : ComponentActivity() {
             view.findViewById<TextView>(R.id.rowNote).text = row.note.ifBlank { "No reason" }
             view.findViewById<TextView>(R.id.rowMeta).text = dateTime(row.time)
             // The UPI app that made this payment, for example PhonePe or Google Pay.
-            view.findViewById<TextView>(R.id.rowApp).text = row.upiApp.ifBlank { "App not recorded" }
+            view.findViewById<TextView>(R.id.rowApp).text =
+                if (row.notionOnly) "Notion" else row.upiApp.ifBlank { "App not recorded" }
             return view
         }
     }

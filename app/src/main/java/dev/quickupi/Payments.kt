@@ -61,7 +61,7 @@ data class Payment(val id: Long, val payee: Payee, val amount: Long, val note: S
                    val extra: String = "{}", val source: String = "", val marker: String = "",
                    val revision: Long = 0, val localDate: String = "", val upiApp: String = "",
                    val notionRemoved: Boolean = false, val syncError: String = "",
-                   val waitingSync: Boolean = false)
+                   val waitingSync: Boolean = false, val notionOnly: Boolean = false)
 
 class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, "quickupi.db", null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
