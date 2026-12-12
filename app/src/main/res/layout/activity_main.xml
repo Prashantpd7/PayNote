@@ -1,0 +1,94 @@
+<ViewFlipper android:layout_width="match_parent" android:layout_height="match_parent" android:id="@+id/pages" android:background="#F4F8F6" xmlns:android="http://schemas.android.com/apk/res/android">
+    <ScrollView android:layout_width="match_parent" android:layout_height="match_parent" android:fillViewport="true">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="24dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginTop="8dp">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="PayNote" android:textSize="22sp" android:textColor="#163B30" android:fontFamily="sans-serif-medium" android:maxLines="1" android:ellipsize="end" />
+                <Button android:id="@+id/notion" android:layout_width="wrap_content" android:layout_height="36dp"
+                    android:minWidth="0dp" android:minHeight="0dp" android:layout_marginStart="12dp" android:background="@drawable/pill_on"
+                    android:gravity="center" android:paddingHorizontal="14dp" android:paddingVertical="0dp"
+                    android:textAllCaps="false" android:text="Not connected" android:textSize="12sp" android:fontFamily="sans-serif-medium"
+                    android:drawableStart="@drawable/dot" android:drawablePadding="6dp" android:includeFontPadding="false"
+                    android:stateListAnimator="@null" android:elevation="0dp" android:textColor="#A43334"/>
+            </LinearLayout>
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Send money" android:textSize="38sp" android:textColor="#163B30" android:fontFamily="sans-serif-medium" android:layout_marginTop="28dp" />
+            <Button android:id="@+id/scan" android:layout_width="match_parent" android:layout_height="84dp"
+                android:layout_marginTop="20dp" android:minHeight="84dp" android:text="Scan QR code"
+                android:textAllCaps="false" android:textSize="18sp" android:fontFamily="sans-serif-medium"
+                android:textColor="#FFFFFF" android:background="@drawable/hero"
+                android:gravity="center_vertical|start" android:paddingStart="24dp" android:paddingEnd="24dp"
+                android:drawableStart="@drawable/ic_qr32" android:drawableEnd="@drawable/ic_chevron"
+                android:drawableTint="#FFFFFF" android:drawablePadding="18dp"
+                android:stateListAnimator="@null" android:elevation="0dp" />
+            <Button android:id="@+id/number" android:layout_width="match_parent" android:layout_height="84dp"
+                android:layout_marginTop="12dp" android:minHeight="84dp" android:text="Mobile number"
+                android:textAllCaps="false" android:textSize="18sp" android:fontFamily="sans-serif-medium"
+                android:textColor="#104D40" android:background="@drawable/card"
+                android:gravity="center_vertical|start" android:paddingStart="24dp" android:paddingEnd="24dp"
+                android:drawableStart="@drawable/ic_phone32" android:drawableEnd="@drawable/ic_chevron"
+                android:drawableTint="#104D40" android:drawablePadding="18dp"
+                android:stateListAnimator="@null" android:elevation="0dp" />
+            <Button android:id="@+id/openHistory" android:layout_width="match_parent" android:layout_height="84dp"
+                android:layout_marginTop="12dp" android:minHeight="84dp" android:text="Payment history"
+                android:textAllCaps="false" android:textSize="18sp" android:fontFamily="sans-serif-medium"
+                android:textColor="#104D40" android:background="@drawable/card"
+                android:gravity="center_vertical|start" android:paddingStart="24dp" android:paddingEnd="24dp"
+                android:drawableStart="@drawable/ic_history32" android:drawableEnd="@drawable/ic_chevron"
+                android:drawableTint="#104D40" android:drawablePadding="18dp"
+                android:stateListAnimator="@null" android:elevation="0dp" />
+        </LinearLayout>
+    </ScrollView>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="match_parent" android:background="#102820">
+        <androidx.camera.view.PreviewView android:layout_width="match_parent" android:layout_height="match_parent" android:id="@+id/preview" />
+        <dev.quickupi.ScanGuide android:layout_width="match_parent" android:layout_height="match_parent" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="#B3113028" android:gravity="center_vertical" android:padding="8dp">
+            <ImageButton android:layout_width="48dp" android:layout_height="48dp" android:id="@+id/scanBack" android:contentDescription="Back" android:src="@drawable/ic_back" android:tint="#FFFFFF" android:background="?android:attr/selectableItemBackgroundBorderless" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Scan QR code" android:textSize="22sp" android:textColor="#FFFFFF" android:fontFamily="sans-serif-medium" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:layout_gravity="bottom" android:padding="16dp" android:background="#D9113028">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Scan a UPI QR code" android:textSize="16sp" android:textColor="#FFFFFF" android:fontFamily="sans-serif" android:id="@+id/scannerHint" android:gravity="center" android:accessibilityLiveRegion="polite" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp">
+                <Button android:layout_width="0dp" android:layout_height="wrap_content" android:id="@+id/pickImage" android:text="Pick QR image" android:textAllCaps="false" android:gravity="center" android:minHeight="52dp" android:textSize="16sp" android:textColor="#104D40" android:background="@drawable/card" android:layout_weight="1" android:layout_marginEnd="8dp" />
+                <Button android:layout_width="0dp" android:layout_height="wrap_content" android:id="@+id/reset" android:text="Rescan" android:textAllCaps="false" android:gravity="center" android:minHeight="52dp" android:textSize="16sp" android:textColor="#104D40" android:background="@drawable/card" android:layout_weight="1" />
+            </LinearLayout>
+        </LinearLayout>
+    </FrameLayout>
+    <ScrollView android:layout_width="match_parent" android:layout_height="match_parent" android:fillViewport="true">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="24dp" android:focusableInTouchMode="true">
+            <ImageButton android:layout_width="48dp" android:layout_height="48dp" android:id="@+id/numberBack" android:contentDescription="Back" android:src="@drawable/ic_back" android:tint="#104D40" android:background="?android:attr/selectableItemBackgroundBorderless" />
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Mobile number" android:textSize="32sp" android:textColor="#163B30" android:fontFamily="sans-serif-medium" android:layout_marginTop="24dp" />
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Recipient’s mobile number" android:textSize="15sp" android:textColor="#163B30" android:fontFamily="sans-serif" android:layout_marginTop="32dp" />
+            <EditText android:layout_width="match_parent" android:layout_height="wrap_content" android:id="@+id/mobile" android:hint="10-digit mobile number" android:inputType="phone" android:maxLength="16" android:singleLine="true" android:enabled="true" android:focusable="true" android:focusableInTouchMode="true" android:clickable="true" android:minHeight="56dp" android:paddingHorizontal="16dp" android:textSize="18sp" android:background="@drawable/card" android:imeOptions="actionDone" android:layout_marginTop="8dp" />
+            <Button android:layout_width="match_parent" android:layout_height="wrap_content" android:id="@+id/lookup" android:text="Continue" android:textAllCaps="false" android:gravity="center" android:minHeight="52dp" android:textSize="16sp" android:textColor="#FFFFFF" android:background="@drawable/action" android:layout_marginTop="20dp" />
+        </LinearLayout>
+    </ScrollView>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="20dp" android:focusableInTouchMode="true">
+        <ImageButton android:layout_width="48dp" android:layout_height="48dp" android:id="@+id/payClose" android:contentDescription="Close" android:src="@drawable/ic_close" android:tint="#104D40" android:background="?android:attr/selectableItemBackgroundBorderless" />
+        <ScrollView android:id="@+id/formScroll" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingVertical="10dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:background="@drawable/hero" android:padding="20dp">
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Paying to" android:textSize="14sp" android:textColor="#D0EFE2" android:fontFamily="sans-serif" />
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="" android:textSize="25sp" android:textColor="#FFFFFF" android:fontFamily="sans-serif-medium" android:id="@+id/payee" android:layout_marginTop="6dp" />
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="" android:textSize="15sp" android:textColor="#D0EFE2" android:fontFamily="sans-serif" android:id="@+id/payeeId" android:layout_marginTop="4dp" />
+                </LinearLayout>
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Payment amount" android:textSize="15sp" android:textColor="#163B30" android:fontFamily="sans-serif-medium" android:layout_marginTop="24dp" />
+                <EditText android:layout_width="match_parent" android:layout_height="wrap_content" android:id="@+id/amount" android:hint="₹ 0.00" android:inputType="numberDecimal" android:maxLength="16" android:singleLine="true" android:enabled="true" android:focusable="true" android:focusableInTouchMode="true" android:clickable="true" android:minHeight="56dp" android:paddingHorizontal="16dp" android:textSize="18sp" android:background="@drawable/card" android:digits="0123456789." android:layout_marginTop="8dp" android:imeOptions="actionNext" />
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Used for.." android:textSize="15sp" android:textColor="#163B30" android:fontFamily="sans-serif-medium" android:layout_marginTop="20dp" />
+                <EditText android:layout_width="match_parent" android:layout_height="wrap_content" android:id="@+id/note" android:hint="Reason for payment" android:inputType="textCapSentences" android:maxLength="280" android:singleLine="true" android:enabled="true" android:focusable="true" android:focusableInTouchMode="true" android:clickable="true" android:minHeight="56dp" android:paddingHorizontal="16dp" android:textSize="18sp" android:background="@drawable/card" android:layout_marginTop="8dp" android:imeOptions="actionDone" />
+                <LinearLayout android:id="@+id/expenseFields" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:orientation="vertical" android:layout_marginTop="16dp"/>
+            </LinearLayout>
+        </ScrollView>
+        <Button android:layout_width="match_parent" android:layout_height="wrap_content" android:id="@+id/chooseApp" android:text="Choose UPI app" android:textAllCaps="false" android:gravity="center" android:minHeight="52dp" android:textSize="16sp" android:textColor="#104D40" android:background="@drawable/card" android:layout_marginTop="8dp" />
+        <Button android:layout_width="match_parent" android:layout_height="wrap_content" android:id="@+id/pay" android:text="Pay via UPI app" android:textAllCaps="false" android:gravity="center" android:minHeight="52dp" android:textSize="16sp" android:textColor="#FFFFFF" android:background="@drawable/action" android:layout_marginTop="8dp" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:id="@+id/payHint" android:text="Paste the number in your UPI app and pay there." android:textSize="13sp" android:textColor="#5A6F67" android:fontFamily="sans-serif" android:gravity="center" android:layout_marginTop="10dp" android:visibility="gone" />
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="16dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+            <ImageButton android:layout_width="44dp" android:layout_height="44dp" android:id="@+id/historyBack" android:contentDescription="Back" android:src="@drawable/ic_back" android:tint="#104D40" android:background="?android:attr/selectableItemBackgroundBorderless" />
+            <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Payment history" android:textSize="24sp" android:textColor="#163B30" android:fontFamily="sans-serif-medium" android:layout_marginStart="4dp" android:maxLines="1" />
+            <Button android:layout_width="wrap_content" android:layout_height="40dp" android:id="@+id/export" android:text="Download PDF" android:textAllCaps="false" android:gravity="center" android:minWidth="0dp" android:minHeight="40dp" android:textSize="13sp" android:fontFamily="sans-serif-medium" android:textColor="#104D40" android:background="@drawable/card" android:paddingHorizontal="14dp" android:stateListAnimator="@null" android:elevation="0dp" />
+        </LinearLayout>
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="No payments recorded yet." android:textSize="16sp" android:textColor="#163B30" android:fontFamily="sans-serif" android:id="@+id/empty" android:gravity="center" android:paddingVertical="30dp" />
+        <ListView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:id="@+id/historyList" android:divider="@android:color/transparent" android:dividerHeight="8dp" android:clipToPadding="false" android:paddingBottom="12dp" />
+    </LinearLayout>
+</ViewFlipper>

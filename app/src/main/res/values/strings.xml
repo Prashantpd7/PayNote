@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">PayNote</string>
+    <string name="scan">Scan a UPI QR code</string>
+    <string name="rescan">Reset / Rescan</string>
+    <string name="amount">Amount (₹)</string>
+    <string name="note">Message / Note</string>
+    <string name="pay">Pay via PhonePe</string>
+    <string name="history">Payment History</string>
+    <string name="export">Download PDF</string>
+    <string name="empty">Your payments will appear here.</string>
+    <string name="pick_image">Pick QR Image</string>
+    <string name="edit_payee">Edit payee</string>
+    <string-array name="starter_categories">
+        <item>Healthy Food</item>
+        <item>Unhealthy Food</item>
+        <item>Bike Expenses</item>
+        <item>Rent</item>
+        <item>Recharge</item>
+        <item>College</item>
+        <item>Traveling</item>
+        <item>Extra</item>
+    </string-array>
+</resources>

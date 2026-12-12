@@ -1,0 +1,18 @@
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#10634E</item>
+        <item name="android:statusBarColor">#112C25</item>
+        <item name="android:navigationBarColor">#112C25</item>
+        <item name="android:windowBackground">#FAFCF9</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <!-- A clear shade behind every pop-up. -->
+        <item name="android:backgroundDimAmount">0.45</item>
+        <item name="android:alertDialogTheme">@style/PayNoteDialog</item>
+    </style>
+
+    <style name="PayNoteDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#10634E</item>
+        <item name="android:backgroundDimAmount">0.45</item>
+    </style>
+</resources>

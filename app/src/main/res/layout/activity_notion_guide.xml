@@ -1,0 +1,178 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="#F4F8F6" android:fillViewport="true">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:padding="24dp">
+
+        <ImageButton android:id="@+id/guideBack" android:layout_width="44dp"
+            android:layout_height="44dp" android:contentDescription="Back"
+            android:src="@drawable/ic_back" android:tint="#104D40"
+            android:background="?android:attr/selectableItemBackgroundBorderless"/>
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:text="Create a Notion API key"
+            android:textSize="28sp" android:textColor="#163B30" android:fontFamily="sans-serif-medium"/>
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Do this once. It takes about five minutes. Keep the key private."
+            android:textSize="15sp" android:textColor="#5A6F67" android:fontFamily="sans-serif"/>
+
+        <!-- Step 1 -->
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:layout_marginTop="28dp">
+            <TextView android:layout_width="26dp" android:layout_height="26dp"
+                android:background="@drawable/step_number" android:gravity="center"
+                android:text="1" android:textSize="13sp" android:textColor="#0A4339"
+                android:fontFamily="sans-serif-medium"/>
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:orientation="vertical"
+                android:layout_marginStart="14dp">
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="Open Notion" android:textSize="17sp" android:textColor="#163B30"
+                    android:fontFamily="sans-serif-medium"/>
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="Go to notion.so in a browser and sign in. Create a free account if you do not have one. Use the browser, not the app."
+                    android:textSize="14sp" android:textColor="#5A6F67" android:fontFamily="sans-serif"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Step 2 -->
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:layout_marginTop="22dp">
+            <TextView android:layout_width="26dp" android:layout_height="26dp"
+                android:background="@drawable/step_number" android:gravity="center"
+                android:text="2" android:textSize="13sp" android:textColor="#0A4339"
+                android:fontFamily="sans-serif-medium"/>
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:orientation="vertical"
+                android:layout_marginStart="14dp">
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="Make one page" android:textSize="17sp" android:textColor="#163B30"
+                    android:fontFamily="sans-serif-medium"/>
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="Press + New page and give it a name, for example Daily Expenses. This page will hold your payments."
+                    android:textSize="14sp" android:textColor="#5A6F67" android:fontFamily="sans-serif"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Step 3 -->
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:layout_marginTop="22dp">
+            <TextView android:layout_width="26dp" android:layout_height="26dp"
+                android:background="@drawable/step_number" android:gravity="center"
+                android:text="3" android:textSize="13sp" android:textColor="#0A4339"
+                android:fontFamily="sans-serif-medium"/>
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:orientation="vertical"
+                android:layout_marginStart="14dp">
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="Open the integrations page" android:textSize="17sp"
+                    android:textColor="#163B30" android:fontFamily="sans-serif-medium"/>
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="In the same browser, open notion.so/my-integrations. This is Notion's page for API keys."
+                    android:textSize="14sp" android:textColor="#5A6F67" android:fontFamily="sans-serif"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Step 4 -->
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:layout_marginTop="22dp">
+            <TextView android:layout_width="26dp" android:layout_height="26dp"
+                android:background="@drawable/step_number" android:gravity="center"
+                android:text="4" android:textSize="13sp" android:textColor="#0A4339"
+                android:fontFamily="sans-serif-medium"/>
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:orientation="vertical"
+                android:layout_marginStart="14dp">
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="Create a new connection" android:textSize="17sp"
+                    android:textColor="#163B30" android:fontFamily="sans-serif-medium"/>
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="Press New integration or New connection. Name it PayNote. Choose your workspace. Allow Read, Insert and Update content. Press Save."
+                    android:textSize="14sp" android:textColor="#5A6F67" android:fontFamily="sans-serif"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Step 5 -->
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:layout_marginTop="22dp">
+            <TextView android:layout_width="26dp" android:layout_height="26dp"
+                android:background="@drawable/step_number" android:gravity="center"
+                android:text="5" android:textSize="13sp" android:textColor="#0A4339"
+                android:fontFamily="sans-serif-medium"/>
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:orientation="vertical"
+                android:layout_marginStart="14dp">
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="Copy the key" android:textSize="17sp" android:textColor="#163B30"
+                    android:fontFamily="sans-serif-medium"/>
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="Copy Internal Integration Secret. It starts with ntn_. Treat it like a password."
+                    android:textSize="14sp" android:textColor="#5A6F67" android:fontFamily="sans-serif"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Step 6 -->
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:layout_marginTop="22dp">
+            <TextView android:layout_width="26dp" android:layout_height="26dp"
+                android:background="@drawable/step_number" android:gravity="center"
+                android:text="6" android:textSize="13sp" android:textColor="#0A4339"
+                android:fontFamily="sans-serif-medium"/>
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:orientation="vertical"
+                android:layout_marginStart="14dp">
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="Share one page only" android:textSize="17sp"
+                    android:textColor="#163B30" android:fontFamily="sans-serif-medium"/>
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="Open your page. Press the three dots at the top right, then Connections, then add PayNote. Select this one page only. Do not select your whole workspace."
+                    android:textSize="14sp" android:textColor="#5A6F67" android:fontFamily="sans-serif"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Step 7 -->
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:layout_marginTop="22dp">
+            <TextView android:layout_width="26dp" android:layout_height="26dp"
+                android:background="@drawable/step_number" android:gravity="center"
+                android:text="7" android:textSize="13sp" android:textColor="#0A4339"
+                android:fontFamily="sans-serif-medium"/>
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:orientation="vertical"
+                android:layout_marginStart="14dp">
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="Paste the key in PayNote" android:textSize="17sp"
+                    android:textColor="#163B30" android:fontFamily="sans-serif-medium"/>
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="Come back to this app, press the connection pill at the top right, and paste the key. Then press Connect and choose your page."
+                    android:textSize="14sp" android:textColor="#5A6F67" android:fontFamily="sans-serif"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Safety note -->
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="28dp" android:orientation="vertical"
+            android:background="@drawable/card" android:padding="16dp">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="Your key stays on this phone" android:textSize="15sp"
+                android:textColor="#163B30" android:fontFamily="sans-serif-medium"/>
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="PayNote encrypts the key on this phone using Android Keystore. It is sent only to Notion, and to no other server. You can delete it any time with Disconnect."
+                android:textSize="14sp" android:textColor="#5A6F67" android:fontFamily="sans-serif"/>
+        </LinearLayout>
+
+        <!-- If Notion changes -->
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="20dp" android:layout_marginBottom="24dp"
+            android:text="If a step looks different, Notion may have changed its menus. Search online for how to create a Notion API key, and always share only one page with the connection."
+            android:textSize="13sp" android:textColor="#8A9A93" android:fontFamily="sans-serif"/>
+    </LinearLayout>
+</ScrollView>

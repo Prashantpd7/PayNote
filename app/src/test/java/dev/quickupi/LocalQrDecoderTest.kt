@@ -1,0 +1,22 @@
+package dev.quickupi
+
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.MultiFormatWriter
+import com.google.zxing.RGBLuminanceSource
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class LocalQrDecoderTest {
+    @Test
+    fun decodesQrCodesLocallyIncludingRotatedImages() {
+        val expected = "upi://pay?pa=payee@example"
+        val matrix = MultiFormatWriter().encode(expected, BarcodeFormat.QR_CODE, 240, 240)
+        val pixels = IntArray(matrix.width * matrix.height) { index ->
+            if (matrix[index % matrix.width, index / matrix.width]) 0xff000000.toInt() else 0xffffffff.toInt()
+        }
+        val source = RGBLuminanceSource(matrix.width, matrix.height, pixels)
+        val rotated = RotatableLuminanceSource(source.matrix, source.width, source.height).rotateCounterClockwise()
+
+        assertEquals(expected, LocalQrDecoder().decode(rotated))
+    }
+}

@@ -1,0 +1,43 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:focusableInTouchMode="true">
+    <FrameLayout android:id="@+id/scannerFrame" android:layout_width="match_parent"
+        android:layout_height="240dp" android:background="#112C25">
+        <androidx.camera.view.PreviewView android:id="@+id/preview"
+            android:layout_width="match_parent" android:layout_height="match_parent"/>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_margin="16dp" android:padding="6dp" android:text="@string/app_name"
+            android:textSize="17sp" android:textStyle="bold" android:textColor="#FFFFFF" android:background="#B3112C25"/>
+        <TextView android:id="@+id/scannerHint" android:layout_gravity="bottom"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:padding="12dp" android:background="#D9112C25" android:textColor="#FFFFFF"
+            android:text="@string/scan" android:accessibilityLiveRegion="polite"/>
+    </FrameLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:padding="16dp">
+        <TextView android:id="@+id/payee" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textSize="18sp" android:textStyle="bold"
+            android:textColor="#163B30" android:accessibilityLiveRegion="polite"/>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+            <Button android:id="@+id/reset" style="?android:attr/borderlessButtonStyle"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:minWidth="0dp" android:text="@string/rescan" android:textAllCaps="false"/>
+            <Button android:id="@+id/pickImage" style="?android:attr/borderlessButtonStyle"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:minWidth="0dp" android:text="@string/pick_image" android:textAllCaps="false"/>
+            <Button android:id="@+id/editPayee" style="?android:attr/borderlessButtonStyle"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:minWidth="0dp" android:text="@string/edit_payee" android:textAllCaps="false"/>
+        </LinearLayout>
+        <EditText android:id="@+id/amount" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:enabled="true" android:focusable="true" android:focusableInTouchMode="true"
+            android:clickable="true" android:minHeight="48dp" android:inputType="numberDecimal" android:digits="0123456789."
+            android:singleLine="true" android:maxLength="16" android:hint="@string/amount"/>
+        <EditText android:id="@+id/note" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:enabled="true" android:focusable="true" android:focusableInTouchMode="true"
+            android:clickable="true" android:minHeight="48dp" android:inputType="textCapSentences" android:singleLine="true"
+            android:maxLength="280" android:hint="@string/note"/>
+        <Button android:id="@+id/pay" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:backgroundTint="#10634E" android:textColor="#FFFFFF" android:text="@string/pay" android:textAllCaps="false"/>
+    </LinearLayout>
+</LinearLayout>
