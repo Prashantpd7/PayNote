@@ -115,7 +115,7 @@ class UiVerificationTest {
                 val removedCard = list.getChildAt(1) as ViewGroup
                 val pendingCard = list.getChildAt(2) as ViewGroup
                 val syncedCard = list.getChildAt(3) as ViewGroup
-                val bottomRow = syncedCard.getChildAt(1) as ViewGroup
+                val bottomRow = syncedCard.getChildAt(2) as ViewGroup
                 assertEquals(R.id.deleteExpense, bottomRow.getChildAt(0).id)
                 assertEquals(R.id.updateExpense, bottomRow.getChildAt(1).id)
                 assertEquals(R.id.editExpense, bottomRow.getChildAt(2).id)
@@ -124,11 +124,20 @@ class UiVerificationTest {
                 assertEquals(android.graphics.Color.parseColor("#096343"), (bottomRow.getChildAt(1) as Button).currentTextColor)
                 assertEquals(android.view.Gravity.CENTER, (bottomRow.getChildAt(1) as Button).gravity)
 
-                val pendingBottom = pendingCard.getChildAt(1) as ViewGroup
-                assertEquals("Waiting — connect Notion to update", (pendingBottom.getChildAt(1) as Button).text.toString())
-                val removedBottom = removedCard.getChildAt(1) as ViewGroup
+                val pendingBottom = pendingCard.getChildAt(2) as ViewGroup
+                assertEquals("Payment pending · tap", (pendingBottom.getChildAt(1) as Button).text.toString())
+                val removedBottom = removedCard.getChildAt(2) as ViewGroup
                 assertEquals("Update on Notion", (removedBottom.getChildAt(1) as Button).text.toString())
                 assertEquals(android.graphics.Color.parseColor("#A14F4F"), (removedBottom.getChildAt(1) as Button).currentTextColor)
+
+                // The pending status opens the requested choices directly, including manual upload.
+                (pendingBottom.getChildAt(1) as Button).performClick()
+                val statusUi = MainActivity::class.java.getDeclaredField("expenses").apply { isAccessible = true }.get(activity) as ExpenseUi
+                val statusDialog = statusUi.lastPaymentStatusDialog!!
+                val statusList = statusDialog.listView
+                assertEquals(listOf("Payment successful", "Payment pending", "Payment not done", "Payment failed", "Payment not verified", "Update on Notion"),
+                    (0 until statusList.adapter.count).map { statusList.adapter.getItem(it).toString() })
+                statusDialog.dismiss()
 
                 // The pencil only edits; deletion is available from the main history card.
                 val editBtn = bottomRow.getChildAt(2) as ImageButton
@@ -142,7 +151,7 @@ class UiVerificationTest {
                 collectText(dialog.window!!.decorView, texts)
 
                 val expectedOrder = listOf(
-                    "Used for..", "Amount (₹)", "Date", "Food", "Payment status", "Success", "Tags", "Delete from Notion"
+                    "Used for..", "Amount (₹)", "Date", "Food", "Payment status", "Payment successful", "Tags"
                 )
                 var prevIdx = -1
                 for (label in expectedOrder) {
@@ -158,11 +167,7 @@ class UiVerificationTest {
 
                 val editorButtons = mutableListOf<Button>()
                 collectButtons(dialog.window!!.decorView, editorButtons)
-                editorButtons.first { it.text.toString() == "Delete from Notion" }.performClick()
-                val editorDeleteConfirmation = activity.lastDeleteConfirmationDialog!!
-                assertTrue(editorDeleteConfirmation.findViewById<TextView>(android.R.id.message)!!.text.contains("kept in PayNote"))
-                editorDeleteConfirmation.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
-
+                assertFalse(editorButtons.any { it.text.toString().startsWith("Delete") })
                 dialog.dismiss()
 
                 // Main-card delete offers independent destinations and a second confirmation.

@@ -17,7 +17,6 @@ import java.io.IOException
 
 @RunWith(AndroidJUnit4::class)
 class AutoSyncAndDeleteTest {
-
     private class FakeNotionServer(context: Context) : NotionSync(context) {
         var offline = false
         var createCount = 0
@@ -133,7 +132,7 @@ class AutoSyncAndDeleteTest {
 
             // 1. New Success payment auto-updates once
             val pizzaId = db.record(payee, 10000L, "Pizza", "Food", "{}", "PhonePe", time = 1797074700000L, resultStatus = Status.SUCCESS)
-            updateExpenses(context, db.waitingIds(), api)
+            updateExpenses(context, db.waitingIds(), api, scheduleRetry = {})
             var pizza = db.get(pizzaId)!!
             assertTrue(pizza.notionSynced)
             assertEquals("row-1", pizza.notionPageId)
@@ -142,7 +141,7 @@ class AutoSyncAndDeleteTest {
 
             // 2. Pizza edit ₹100 -> ₹200 updates SAME row (no duplicate)
             db.edit(pizza.copy(amount = 20000L))
-            updateExpenses(context, db.waitingIds(), api)
+            updateExpenses(context, db.waitingIds(), api, scheduleRetry = {})
             pizza = db.get(pizzaId)!!
             assertTrue(pizza.notionSynced)
             assertEquals("row-1", pizza.notionPageId)
@@ -151,38 +150,50 @@ class AutoSyncAndDeleteTest {
 
             // 3. Edit category, reason, and date to another month -> same row updated
             db.edit(pizza.copy(note = "Pizza Party", category = "Extra", localDate = "2027-01-05"))
-            updateExpenses(context, db.waitingIds(), api)
+            updateExpenses(context, db.waitingIds(), api, scheduleRetry = {})
             pizza = db.get(pizzaId)!!
             assertEquals("row-1", pizza.notionPageId)
             assertEquals(1, api.rows.size)
             assertEquals("Extra", api.rows["row-1"]!!.getJSONObject("Category").getJSONObject("select").getString("name"))
             assertEquals("2027-01-05", api.rows["row-1"]!!.getJSONObject("Date").getJSONObject("date").getString("start"))
 
-            // 4. Unknown and Pending payments auto-update immediately without confirmation
-            val unknownId = db.record(payee, 5000L, "Taxi", "Travel", "{}", "PhonePe", time = 1797074800000L, resultStatus = Status.UNKNOWN)
+            // Unknown and pending stay local, including calls made directly to the sync worker.
+            val unknownId = db.record(payee, 5000L, "Taxi", "Travel", "{}", "PhonePe", time = 1797074800000L)
             val pendingId = db.record(payee, 6000L, "Metro", "Travel", "{}", "PhonePe", time = 1797074850000L, resultStatus = Status.PENDING)
-            assertTrue(unknownId in db.waitingIds())
-            assertTrue(pendingId in db.waitingIds())
-            updateExpenses(context, db.waitingIds(), api)
+            assertFalse(unknownId in db.waitingIds())
+            assertFalse(pendingId in db.waitingIds())
+            updateExpenses(context, listOf(unknownId, pendingId), api, scheduleRetry = {})
+            assertFalse(db.get(unknownId)!!.notionSynced)
+            assertFalse(db.get(pendingId)!!.notionSynced)
+            assertEquals(1, api.rows.size)
+            db.setStatus(unknownId, Status.SUCCESS)
+            db.requeueRemoved(pendingId) // explicit upload without changing payment status
+            updateExpenses(context, db.waitingIds(), api, scheduleRetry = {})
             assertTrue(db.get(unknownId)!!.notionSynced)
             assertTrue(db.get(pendingId)!!.notionSynced)
+            assertEquals(Status.PENDING, db.get(pendingId)!!.status)
             assertEquals(3, api.rows.size)
 
-            // 5. Failed payment never sent; editing synced payment to Failed trashes existing Notion row
+            // Failed stays local until explicitly uploaded. A status change never deletes Notion data.
             val failedId = db.record(payee, 3000L, "Bus", "Travel", "{}", "PhonePe", time = 1797074900000L, resultStatus = Status.FAILED)
             assertFalse(failedId in db.waitingIds())
-            val trashedPageId = db.get(unknownId)!!.notionPageId!!
+            updateExpenses(context, listOf(failedId), api, scheduleRetry = {})
+            assertNull(db.get(failedId)!!.notionPageId)
+            db.requeueRemoved(failedId)
+            updateExpenses(context, db.waitingIds(), api, scheduleRetry = {})
+            assertTrue(db.get(failedId)!!.notionSynced)
+            assertEquals(Status.FAILED, db.get(failedId)!!.status)
+            val retainedPageId = db.get(unknownId)!!.notionPageId!!
             db.edit(db.get(unknownId)!!.copy(status = Status.FAILED))
-            updateExpenses(context, db.waitingIds(), api)
-            assertTrue(trashedPageId in api.trashedIds)
-            assertEquals(true, api.lastTrashPayload?.optBoolean("in_trash"))
-            assertNull(db.get(unknownId)!!.notionPageId)
-            assertFalse(db.get(unknownId)!!.notionSynced)
+            assertFalse(unknownId in db.waitingIds())
+            updateExpenses(context, listOf(unknownId), api, scheduleRetry = {})
+            assertFalse(retainedPageId in api.trashedIds)
+            assertEquals(retainedPageId, db.get(unknownId)!!.notionPageId)
 
             // 6. Blank category -> no half row sent, warning recorded; fill -> auto-updates
             val blankCatId = db.record(payee, 4000L, "Snacks", "", "{}", "Google Pay", time = 1797075000000L, resultStatus = Status.SUCCESS)
             val rowsBeforeBlank = api.createCount
-            updateExpenses(context, db.waitingIds(), api)
+            updateExpenses(context, db.waitingIds(), api, scheduleRetry = {})
             assertEquals(rowsBeforeBlank, api.createCount)
             val blankRow = db.get(blankCatId)!!
             assertEquals("Category is not filled.", blankRow.syncError)
@@ -190,14 +201,14 @@ class AutoSyncAndDeleteTest {
             assertFalse(blankCatId in db.waitingIds())
             db.edit(blankRow.copy(category = "Food"))
             assertTrue(blankCatId in db.waitingIds())
-            updateExpenses(context, db.waitingIds(), api)
+            updateExpenses(context, db.waitingIds(), api, scheduleRetry = {})
             assertTrue(db.get(blankCatId)!!.notionSynced)
 
             // 7. Offline -> waiting -> online -> updates once, no duplicate across DB reopen
             api.offline = true
             val offlineId = db.record(payee, 7500L, "Books", "Extra", "{}", "PhonePe", time = 1797075100000L, resultStatus = Status.SUCCESS)
             try {
-                updateExpenses(context, db.waitingIds(), api)
+                updateExpenses(context, db.waitingIds(), api, scheduleRetry = {})
             } catch (_: IOException) {
             }
             val waitingRow = db.get(offlineId)!!
@@ -207,11 +218,11 @@ class AutoSyncAndDeleteTest {
             // Simulate app restart via new Payments instance
             Payments(context).use { reopenedDb ->
                 val countBefore = api.createCount
-                updateExpenses(context, reopenedDb.waitingIds(), api)
+                updateExpenses(context, reopenedDb.waitingIds(), api, scheduleRetry = {})
                 assertEquals(countBefore + 1, api.createCount)
                 assertTrue(reopenedDb.get(offlineId)!!.notionSynced)
                 // Second pass must be a no-op
-                updateExpenses(context, reopenedDb.waitingIds(), api)
+                updateExpenses(context, reopenedDb.waitingIds(), api, scheduleRetry = {})
                 assertEquals(countBefore + 1, api.createCount)
             }
 
@@ -237,7 +248,7 @@ class AutoSyncAndDeleteTest {
             // Deliberate edit re-enables sync and creates a single new row
             db.edit(db.get(blankCatId)!!.copy(note = "Snacks Fixed"))
             assertTrue(blankCatId in db.waitingIds())
-            updateExpenses(context, db.waitingIds(), api)
+            updateExpenses(context, db.waitingIds(), api, scheduleRetry = {})
             assertTrue(db.get(blankCatId)!!.notionSynced)
             assertNotNull(db.get(blankCatId)!!.notionPageId)
 
@@ -253,7 +264,7 @@ class AutoSyncAndDeleteTest {
 
             // 11. Delete from both -> remote row is trashed before the local row is removed
             val bothId = db.record(payee, 1500L, "Both places", "Food", "{}", "PhonePe", time = 1797075200000L, resultStatus = Status.SUCCESS)
-            updateExpenses(context, listOf(bothId), api)
+            updateExpenses(context, listOf(bothId), api, scheduleRetry = {})
             val bothPage = db.get(bothId)!!.notionPageId!!
             deletePayment(db, api, bothId, fromNotion = true, fromApp = true)
             assertNull(db.get(bothId))
@@ -261,7 +272,7 @@ class AutoSyncAndDeleteTest {
 
             // 12. If Notion deletion fails, a requested local deletion must not happen.
             val keepId = db.record(payee, 1700L, "Keep on failure", "Food", "{}", "PhonePe", time = 1797075300000L, resultStatus = Status.SUCCESS)
-            updateExpenses(context, listOf(keepId), api)
+            updateExpenses(context, listOf(keepId), api, scheduleRetry = {})
             val keepPage = db.get(keepId)!!.notionPageId!!
             api.offline = true
             try {
@@ -276,6 +287,37 @@ class AutoSyncAndDeleteTest {
             db.close()
             context.deleteDatabase("quickupi.db")
         }
+    }
+
+    @Test
+    fun backdatedManualExpenseUploadsOnceWithItsChosenDate() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase("quickupi.db")
+        val api = FakeNotionServer(context)
+        api.connectTestTable(context)
+        val db = Payments(context)
+        try {
+            val day = java.time.LocalDate.of(2026, 10, 7)
+            val time = day.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val id = db.record(Payee("", "Manual entry"), 12550, "Lunch paid elsewhere", "Food",
+                upiApp = "Manual entry", time = time, manualSync = true)
+            api.offline = true
+            runCatching { updateExpenses(context, db.waitingIds(), api, scheduleRetry = {}) }
+            assertTrue(db.get(id)!!.waitingSync)
+            api.offline = false
+            updateExpenses(context, db.waitingIds(), api, scheduleRetry = {})
+            val row = db.get(id)!!
+            assertTrue(row.notionSynced)
+            assertEquals(Status.UNKNOWN, row.status)
+            val props = api.rows.getValue(row.notionPageId!!)
+            assertEquals("2026-10-07", props.getJSONObject("Date").getJSONObject("date").getString("start"))
+            assertEquals(125.50, props.getJSONObject("Amount").getDouble("number"), 0.001)
+            assertEquals("Food", props.getJSONObject("Category").getJSONObject("select").getString("name"))
+            assertEquals("Lunch paid elsewhere", props.getJSONObject("Used for..").getJSONArray("title")
+                .getJSONObject(0).getJSONObject("text").getString("content"))
+            updateExpenses(context, db.waitingIds(), api, scheduleRetry = {})
+            assertEquals(1, api.createCount)
+        } finally { api.disconnect(); db.close(); context.deleteDatabase("quickupi.db") }
     }
 
     @Test

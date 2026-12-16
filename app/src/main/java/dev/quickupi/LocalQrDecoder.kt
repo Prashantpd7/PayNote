@@ -7,6 +7,7 @@ import com.google.zxing.LuminanceSource
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.multi.qrcode.QRCodeMultiReader
 
 internal class LocalQrDecoder {
     private val reader = MultiFormatReader().apply {
@@ -16,6 +17,14 @@ internal class LocalQrDecoder {
                 DecodeHintType.TRY_HARDER to true
             )
         )
+    }
+
+    fun decodeAll(source: LuminanceSource): List<String> {
+        val results = try {
+            QRCodeMultiReader().decodeMultiple(BinaryBitmap(HybridBinarizer(source)),
+                mapOf(DecodeHintType.TRY_HARDER to true)).map { it.text }.distinct()
+        } catch (_: ReaderException) { emptyList() }
+        return results.ifEmpty { listOfNotNull(decode(source)) }
     }
 
     fun decode(source: LuminanceSource): String? {

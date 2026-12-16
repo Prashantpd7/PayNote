@@ -3,7 +3,16 @@ package dev.quickupi
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.SystemClock
+import android.util.Size
+import androidx.camera.core.Camera
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import com.google.mlkit.vision.barcode.ZoomSuggestionOptions
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.common.InputImage
 import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Matrix
@@ -18,7 +27,6 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.exifinterface.media.ExifInterface
-import com.google.zxing.LuminanceSource
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
 
@@ -30,7 +38,17 @@ class QrCamera(private val owner: LifecycleOwner, private val view: PreviewView,
     private var provider: ProcessCameraProvider? = null
     @Volatile
     private var generation = 0
-    private var lastAnalysisAt = 0L
+    private var activeCamera: Camera? = null
+    private val scanner = lazy { BarcodeScanning.getClient(BarcodeScannerOptions.Builder()
+        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+        .setZoomSuggestionOptions(ZoomSuggestionOptions.Builder { ratio ->
+            val camera = activeCamera ?: return@Builder false
+            val max = camera.cameraInfo.zoomState.value?.maxZoomRatio ?: return@Builder false
+            if (max <= 1f) return@Builder false
+            camera.cameraControl.setZoomRatio(ratio.coerceIn(1f, minOf(max, 3f)))
+            true
+        }.setMaxSupportedZoomRatio(3f).build())
+        .build()) }
 
     fun start() {
         stop()
@@ -44,10 +62,14 @@ class QrCamera(private val owner: LifecycleOwner, private val view: PreviewView,
                     provider = camera
                     val preview = Preview.Builder().build()
                     preview.setSurfaceProvider(view.surfaceProvider)
+                    val resolution = ResolutionStrategy(Size(1280, 720),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
                     val analysis = ImageAnalysis.Builder()
+                        .setResolutionSelector(ResolutionSelector.Builder()
+                            .setResolutionStrategy(resolution).build())
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
                     analysis.setAnalyzer(decoder) { analyze(it, session) }
-                    camera.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                    activeCamera = camera.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
                 } catch (e: Exception) {
                     hint("Back camera unavailable. Tap Reset / Rescan to retry.")
                 }
@@ -55,44 +77,60 @@ class QrCamera(private val owner: LifecycleOwner, private val view: PreviewView,
         }, main)
     }
 
+    // CameraX keeps only the latest frame while this worker owns the current image.
+    @androidx.camera.core.ExperimentalGetImage
     private fun analyze(frame: ImageProxy, session: Int) {
         try {
             if (session != generation) return
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastAnalysisAt < ANALYSIS_INTERVAL_MS) return
-            lastAnalysisAt = now
-            val text = qrDecoder.decode(cameraSource(frame))
-            if (text != null) main.execute { if (session == generation) accept(text) }
+            val codes = try {
+                val image = requireNotNull(frame.image)
+                scan(InputImage.fromMediaImage(image, frame.imageInfo.rotationDegrees))
+            } catch (_: Exception) {
+                qrDecoder.decodeAll(cameraSource(frame))
+            }
+            if (codes.isNotEmpty()) main.execute { if (session == generation) accept(codes) }
         } finally {
             frame.close()
         }
     }
+
+    internal fun scan(image: InputImage): List<String> =
+        Tasks.await(scanner.value.process(image)).map { it.rawValue.orEmpty() }.distinct()
 
     fun scanFile(uri: Uri) {
         stop()
         val session = generation
         hint("Reading QR image…")
         decoder.execute {
-            var couldRead = true
-            val text = try {
-                qrDecoder.decode(imageSource(view.context, uri))
-            } catch (e: IOException) {
-                couldRead = false
-                null
-            } catch (e: SecurityException) {
-                couldRead = false
-                null
-            } catch (e: IllegalArgumentException) {
-                couldRead = false
+            if (session != generation) return@execute
+            val codes = try {
+                decodeFile(view.context, uri)
+            } catch (_: Exception) {
                 null
             }
             main.execute {
                 if (session == generation) {
-                    if (!couldRead) hint("Could not open this image. Pick another or rescan.")
-                    else if (text == null) hint("No QR found. Pick another image or rescan.")
-                    else accept(text)
+                    if (codes == null) hint("Could not open this image. Pick another or rescan.")
+                    else if (codes.isEmpty()) hint("No QR found. Try cropping the image around the payment QR.")
+                    else accept(codes)
                 }
             }
+        }
+    }
+
+    internal fun decodeFile(context: Context, uri: Uri): List<String> {
+        val bitmap = imageBitmap(context, uri)
+        try {
+            val codes = try {
+                scan(InputImage.fromBitmap(bitmap, 0))
+            } catch (_: Exception) { emptyList() }
+            if (codes.isNotEmpty()) return codes
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
+            return qrDecoder.decodeAll(source).ifEmpty { qrDecoder.decodeAll(source.invert()) }
+        } finally {
+            bitmap.recycle()
         }
     }
 
@@ -117,11 +155,12 @@ class QrCamera(private val owner: LifecycleOwner, private val view: PreviewView,
         return PlanarYUVLuminanceSource(pixels, width, height, 0, 0, width, height, false)
     }
 
-    private fun imageSource(context: Context, uri: Uri): RGBLuminanceSource {
+    private fun imageBitmap(context: Context, uri: Uri): Bitmap {
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            ?: throw IOException("Could not open image.")
+        // Bounds-only decoding returns null even for a valid image.
+        val stream = resolver.openInputStream(uri) ?: throw IOException("Could not open image.")
+        stream.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException("Invalid image.")
 
         val options = BitmapFactory.Options().apply {
@@ -129,20 +168,15 @@ class QrCamera(private val owner: LifecycleOwner, private val view: PreviewView,
         }
         val original = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
             ?: throw IOException("Could not decode image.")
-        val oriented = orientBitmap(resolver, uri, original)
+        val oriented = try { orientBitmap(resolver, uri, original) } catch (_: IOException) { original }
         if (oriented !== original) original.recycle()
-        return try {
-            val pixels = IntArray(oriented.width * oriented.height)
-            oriented.getPixels(pixels, 0, oriented.width, 0, 0, oriented.width, oriented.height)
-            RGBLuminanceSource(oriented.width, oriented.height, pixels)
-        } finally {
-            oriented.recycle()
-        }
+        return oriented
     }
 
     private fun sampleSize(width: Int, height: Int): Int {
         var sample = 1
-        while (maxOf(width, height) / sample > MAX_IMAGE_DIMENSION) sample *= 2
+        while (maxOf(width, height) / sample > 4096 ||
+            (width.toLong() / sample) * (height / sample) > 4_000_000L) sample *= 2
         return sample
     }
 
@@ -160,23 +194,25 @@ class QrCamera(private val owner: LifecycleOwner, private val view: PreviewView,
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
 
-    private fun accept(raw: String) {
-        val payee = Payee.parse(raw)
-        if (payee == null) hint("QR does not contain a valid UPI ID.") else detected(payee)
+    private fun accept(codes: List<String>) {
+        if (codes.size != 1) {
+            hint("Multiple QR codes found. Show just one payment QR.")
+            return
+        }
+        val payee = Payee.parse(codes.single())
+        if (payee == null) hint("Unsupported QR. Use a UPI payment QR or scan in your UPI app.")
+        else detected(payee)
     }
 
     fun stop() {
         generation++
+        activeCamera = null
         provider?.unbindAll()
     }
 
     fun close() {
         stop()
-        decoder.shutdownNow()
-    }
-
-    private companion object {
-        const val ANALYSIS_INTERVAL_MS = 250L
-        const val MAX_IMAGE_DIMENSION = 1600
+        decoder.execute { if (scanner.isInitialized()) scanner.value.close() }
+        decoder.shutdown()
     }
 }

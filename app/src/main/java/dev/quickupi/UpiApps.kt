@@ -37,6 +37,7 @@ object UpiApps {
 
     /** Candidate URIs for opening [app] directly with all UPI payment details pre-filled. */
     fun paymentUris(app: UpiApp, upiUri: Uri): List<Uri> {
+        if (upiUri.queryParameterNames.contains("sign")) return listOf(upiUri)
         val query = upiUri.encodedQuery
         val alternates = app.routes.map { route ->
             Uri.Builder()

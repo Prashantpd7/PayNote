@@ -32,6 +32,7 @@ internal class MissingExpenseFieldException(val fieldName: String) :
     IllegalStateException("$fieldName is not filled.")
 
 internal open class NotionSync(context: Context) {
+    private val historyCache = NotionHistoryCache(context)
     private val prefs = context.applicationContext.getSharedPreferences("notion", Context.MODE_PRIVATE)
     private val tokenStore = NotionTokenStore(context)
     private val starterCategories = context.resources.getStringArray(R.array.starter_categories)
@@ -208,6 +209,7 @@ internal open class NotionSync(context: Context) {
 
     /** Forget the key and the page. Payments in the app are kept. */
     fun disconnect() {
+        historyCache.clear()
         tokenStore.clear()
         check(prefs.edit().remove("database").remove("source").remove("name").remove("page")
             .remove("schema").remove("created").putBoolean("ready",false).commit())
@@ -327,9 +329,9 @@ internal open class NotionSync(context: Context) {
     }
 
     /** Read the connected table and say which local payments are already there. */
-    fun verify(db: Payments): Int {
+    fun verify(db: Payments, suppliedRows: List<JSONObject>? = null): Int {
         val rows = try {
-            list("data_sources/$source/query", token, JSONObject())
+            suppliedRows ?: list("data_sources/$source/query", token, JSONObject())
         } catch (e: Exception) {
             if (e !is ApiFailure || e.code != 404 || !repair()) throw e
             // The new table is empty, so no payment is on Notion yet.
@@ -361,14 +363,14 @@ internal open class NotionSync(context: Context) {
         for (p in all) {
             if (!p.notionPageId.isNullOrBlank() && p.source == source) {
                 if (p.notionPageId in activeIds) {
-                    val keepWaiting = p.waitingSync || p.status == Status.FAILED
+                    val keepWaiting = p.waitingSync || !p.notionSynced
                     db.setLinked(p.id, p.notionPageId, source, keepWaiting = keepWaiting)
                     if (!keepWaiting) linked++
                 } else {
                     // Row was deleted in Notion by hand: mark Not on Notion without recreating it.
                     db.markRemovedFromNotion(p.id, byUser = true)
                 }
-            } else if (!p.notionRemoved && p.status != Status.FAILED) {
+            } else if (!p.notionRemoved && p.canSync && !p.isManualEntry) {
                 val match = found["${p.note}|${p.localDate}|${p.amount}"]
                     ?.firstOrNull { it !in ownedIds }
                 if (match != null) {
@@ -385,23 +387,45 @@ internal open class NotionSync(context: Context) {
         return linked
     }
 
-    fun refresh(): JSONObject {
+    fun refresh(background: Boolean = false): JSONObject {
         val view = readSource()
         val data = view.getJSONObject("properties")
         require(matches(data)) { "Check the four expense columns in Notion." }
-        val ordered = inViewOrder(token,prefs.getString("database","")!!,source,data)
+        val ordered = if (background && schema.length() > 0) JSONObject().apply {
+            for (key in schema.keys()) if (data.has(key)) put(key, data.get(key))
+            for (key in data.keys()) if (!has(key)) put(key, data.get(key))
+        } else inViewOrder(token,prefs.getString("database","")!!,source,data)
         // Keep the page name on the phone, so the connected dialog can show it offline.
         // An inline table has its own name, so use the page that holds it.
-        val resolved = nameOf(prefs.getString("database", "").orEmpty())
+        val resolved = if (background && name.isNotBlank()) name else nameOf(prefs.getString("database", "").orEmpty())
         val title = resolved.ifBlank { titleOf(view.optJSONArray("title")).ifBlank { name } }
-        prefs.edit().putString("schema",ordered.toString()).putString("name",title).apply()
+        prefs.edit().putString("schema",ordered.toString()).putString("name",title).putBoolean("ready", true).apply()
         return ordered
     }
 
-    /** Fetch the connected table directly into memory; these rows are never written to Payments. */
-    fun transactions(): List<Payment> {
+    fun cachedTransactions(): List<Payment> {
+        if (!hasKey) return emptyList()
+        return runCatching {
+            historyCache.read(source)?.getJSONArray("rows")?.objects()?.let(::parseTransactions).orEmpty()
+        }.getOrDefault(emptyList())
+    }
+
+    fun cachedHistoryTime(): Long = if (hasKey) historyCache.read(source)?.optLong("savedAt") ?: 0 else 0
+
+    /** Fetch once for history and local-link verification, then replace the display snapshot. */
+    fun transactions(db: Payments? = null): List<Payment> {
+        val requestedSource = source
+        val rows = list("data_sources/$requestedSource/query", token, JSONObject())
+        check(source == requestedSource) { "The Notion table changed. Refresh its history." }
+        if (db != null) verify(db, rows)
+        val result = parseTransactions(rows)
+        // Cache failure must not turn a successful network refresh into a payment/sync failure.
+        runCatching { historyCache.write(source, rows) }
+        return result
+    }
+
+    private fun parseTransactions(rows: List<JSONObject>): List<Payment> {
         val currentSchema = schema
-        val rows = list("data_sources/$source/query", token, JSONObject())
         val ordered = rows.filterNot { it.optBoolean("in_trash") }
         return ordered.mapIndexedNotNull { index, row ->
             val properties = row.optJSONObject("properties") ?: return@mapIndexedNotNull null
@@ -567,19 +591,12 @@ internal open class NotionSync(context: Context) {
             // Already deleted in Notion by hand -> treat as gone cleanly.
             if (e.code != 404) throw e
         }
+        runCatching { historyCache.remove(source, pageId) }
     }
 
     fun update(db: Payments, id: Long, schema: JSONObject): Boolean {
         val p = db.get(id) ?: return false
-        if (p.status == Status.FAILED) {
-            if (!p.notionPageId.isNullOrBlank() && (p.source.isEmpty() || p.source == source)) {
-                trashPage(p.notionPageId)
-                db.markRemovedFromNotion(id, byUser = false)
-            } else {
-                db.markSyncIssue(id, "", waiting = false)
-            }
-            return false
-        }
+        if (!p.canSync) return false
         if (p.notionRemoved || p.notionSynced) return false
         val props = expenseProperties(p, schema)
         // A row that belongs to another table is added again in this one.
@@ -614,7 +631,7 @@ internal open class NotionSync(context: Context) {
                     .put(obj("property" to "title", "title" to obj("equals" to p.note)))
                     .put(obj("property" to "Date", "date" to obj("equals" to p.localDate)))
                     .put(obj("property" to "Amount", "number" to obj("equals" to p.amount / 100.0))))
-                val existing = list("data_sources/$source/query", token, obj("filter" to same))
+                val existing = if (p.isManualEntry) null else list("data_sources/$source/query", token, obj("filter" to same))
                     .firstOrNull { !it.optBoolean("in_trash") && it.getString("id") !in owned }
                     ?.getString("id")
                 if (existing != null) {
@@ -636,6 +653,8 @@ internal open class NotionSync(context: Context) {
         }
         call("PATCH", "pages/$page", payload = obj("properties" to props))
         db.markUpdated(p)
+        // Until the next fetch, prefer the fresh local record over an older remote snapshot.
+        runCatching { historyCache.remove(source, requireNotNull(page)) }
         return true
     }
 }

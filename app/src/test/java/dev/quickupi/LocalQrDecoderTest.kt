@@ -9,7 +9,7 @@ import org.junit.Test
 class LocalQrDecoderTest {
     @Test
     fun decodesQrCodesLocallyIncludingRotatedImages() {
-        val expected = "upi://pay?pa=payee@example"
+        val expected = "upi://pay?pa=shop%40icici&pn=A%20%26%20B&mc=5912&tr=ORDER%2f123&mode=02&orgid=123456&sign=a%2Bb%2Fc%3D"
         val matrix = MultiFormatWriter().encode(expected, BarcodeFormat.QR_CODE, 240, 240)
         val pixels = IntArray(matrix.width * matrix.height) { index ->
             if (matrix[index % matrix.width, index / matrix.width]) 0xff000000.toInt() else 0xffffffff.toInt()

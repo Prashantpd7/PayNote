@@ -53,7 +53,7 @@ internal class ExpenseFields(private val parent: LinearLayout, schema: JSONObjec
             input.error = if (input.text.toString().isBlank()) "$name is needed." else null
         }
         categoryError(selectedCategory.isBlank())
-        if (!fieldsFilled()) Toast.makeText(parent.context,"Fill every section before you pay.",Toast.LENGTH_SHORT).show()
+        if (!fieldsFilled()) Toast.makeText(parent.context,"Fill every section before continuing.",Toast.LENGTH_SHORT).show()
     }
 
     private fun categoryError(on: Boolean) {

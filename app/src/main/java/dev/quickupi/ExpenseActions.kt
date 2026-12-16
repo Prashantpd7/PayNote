@@ -67,7 +67,12 @@ internal fun deletePayment(
     }
 }
 
-internal fun updateExpenses(context: Context, ids: List<Long>, api: NotionSync = NotionSync(context)): String {
+internal fun updateExpenses(
+    context: Context,
+    ids: List<Long>,
+    api: NotionSync = NotionSync(context),
+    scheduleRetry: (Context) -> Unit = ::scheduleSyncRetry
+): String {
     check(api.connected) { "Connect your expense table first." }
     val distinctIds = ids.distinct()
     if (distinctIds.isEmpty()) return "0 updated"
@@ -79,11 +84,11 @@ internal fun updateExpenses(context: Context, ids: List<Long>, api: NotionSync =
         Payments(context).use { db ->
             for (id in distinctIds) {
                 val p = db.get(id) ?: continue
-                if (!p.notionRemoved && (p.status != Status.FAILED || !p.notionPageId.isNullOrBlank())) {
+                if (!p.notionRemoved && p.canSync) {
                     db.markSyncIssue(id, message, retryable)
                 }
             }
-            if (db.waitingIds().isNotEmpty()) scheduleSyncRetry(context)
+            if (db.waitingIds().isNotEmpty()) scheduleRetry(context)
         }
         throw e
     }
@@ -104,7 +109,7 @@ internal fun updateExpenses(context: Context, ids: List<Long>, api: NotionSync =
             }
             if (distinctIds.size > 1) Thread.sleep(350)
         }
-        if (db.waitingIds().isNotEmpty()) scheduleSyncRetry(context) else cancelSyncRetry(context)
+        if (db.waitingIds().isNotEmpty()) scheduleRetry(context) else cancelSyncRetry(context)
     }
     return if (waiting.isEmpty()) "$count updated" else "$count updated, ${waiting.size} waiting — ${waiting.distinct().joinToString("\n")}"
 }

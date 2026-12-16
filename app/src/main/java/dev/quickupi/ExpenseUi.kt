@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.widget.*
+import androidx.core.widget.doAfterTextChanged
 import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
@@ -15,8 +16,7 @@ import java.time.ZoneId
 internal class ExpenseUi(
     private val activity: Activity,
     private val db: Payments,
-    private val changed: () -> Unit,
-    private val deleteFromNotion: (Payment) -> Unit
+    private val changed: () -> Unit
 ) {
     val api = NotionSync(activity)
     private var active = 0
@@ -28,7 +28,14 @@ internal class ExpenseUi(
     private var retryDelayMs = 5_000L
     private val retryRunnable = Runnable { syncPending() }
     internal var lastEditorDialog: AlertDialog? = null
-    var notionPayments: List<Payment> = emptyList()
+    var historyLoading = false
+        private set
+    var historyError = ""
+        private set
+    var historyFromCache = true
+        private set
+    private var historyRefreshedAt = api.cachedHistoryTime()
+    var notionPayments: List<Payment> = api.cachedTransactions()
         private set
 
     fun status() {
@@ -38,8 +45,8 @@ internal class ExpenseUi(
         val color = Color.parseColor(if (ok) "#096343" else if (key) "#8A5A00" else "#A43334")
         activity.findViewById<Button>(R.id.notion).apply {
             text = when {
-                busy -> "Working…"
                 ok -> "Connected"
+                busy -> "Connecting…"
                 key -> "Pending"
                 else -> "Not connected"
             }
@@ -120,33 +127,8 @@ internal class ExpenseUi(
     }
 
     /** Read Notion again in the background. The pill shows the result. */
-    private fun checked() {
-        runQuiet({ api.refresh(); api.verify(db); api.transactions() }) {
-            notionPayments = it
-            Toast.makeText(activity, "Checked the Notion page.", Toast.LENGTH_SHORT).show()
-            syncPending()
-        }
-    }
+    private fun checked() = refresh(silent = false)
 
-    private fun <T> runQuiet(task: () -> T, done: (T) -> Unit) {
-        active++
-        status()
-        expenseWorker.execute {
-            val result = runCatching(task)
-            activity.runOnUiThread {
-                if (!activity.isDestroyed && !activity.isFinishing) {
-                    active--
-                    val error = result.exceptionOrNull()
-                    if (error != null && error !is java.io.IOException && !(error is ApiFailure && error.code == 0)) {
-                        api.markUnready()
-                    }
-                    result.onSuccess(done)
-                    status()
-                    changed()
-                }
-            }
-        }
-    }
     private fun confirmDisconnect() {
         AlertDialog.Builder(activity).setTitle("Disconnect Notion?")
             .setMessage("Your payments stay in this app. Notion is not changed.")
@@ -214,20 +196,44 @@ internal class ExpenseUi(
     }
     private fun finishConnect(key: String, target: Destination) {
         // After connecting, read the table so every card shows its real state, then auto-sync waiting ones.
-        run({ api.connect(key, target); api.verify(db); api.transactions() }) {
+        run({ api.connect(key, target); api.transactions(db) }) {
             notionPayments = it
+            historyFromCache = false
+            historyRefreshedAt = System.currentTimeMillis()
             Toast.makeText(activity, "Connected to your expense table.", Toast.LENGTH_SHORT).show()
             syncPending()
         }
     }
 
-    fun refresh(silent: Boolean = false) {
-        if (!api.hasKey) return
-        // Never a pop-up here: the pill is the only status.
-        runQuiet({ api.refresh(); api.verify(db); api.transactions() }) {
-            notionPayments = it
-            if (!silent) Toast.makeText(activity, "Expense fields refreshed.", Toast.LENGTH_SHORT).show()
-            syncPending()
+    fun refresh(silent: Boolean = false, force: Boolean = false) {
+        if (!api.hasKey || historyLoading) return
+        // Brief app switches should not queue repeated full-table refreshes.
+        if (!force && silent && historyError.isEmpty() && System.currentTimeMillis() - historyRefreshedAt in 0..30_000) return
+        historyLoading = true
+        historyError = ""
+        active++
+        status()
+        changed()
+        expenseWorker.execute {
+            val result = runCatching { api.refresh(background = silent); api.transactions(db) }
+            activity.runOnUiThread {
+                if (!activity.isDestroyed && !activity.isFinishing) {
+                    active--
+                    historyLoading = false
+                    result.onSuccess {
+                        notionPayments = it
+                        historyFromCache = false
+                        historyRefreshedAt = System.currentTimeMillis()
+                        syncPending()
+                    }.onFailure {
+                        historyError = if (it is ApiFailure && it.code in setOf(401, 403, 404))
+                            "Check your Notion connection. Tap to retry."
+                        else "Could not refresh Notion. Tap to retry."
+                    }
+                    status()
+                    changed()
+                }
+            }
         }
     }
 
@@ -242,8 +248,8 @@ internal class ExpenseUi(
     }
 
     fun addToNotion(p: Payment) {
-        if (!api.connected) { connect(); return }
         db.requeueRemoved(p.id)
+        if (!api.connected) { changed(); connect(); return }
         changed()
         autoSync(listOf(p.id))
     }
@@ -281,6 +287,8 @@ internal class ExpenseUi(
                 if (!activity.isDestroyed && !activity.isFinishing) {
                     active--
                     syncingIds.removeAll(targets.toSet())
+                    val changedPages = targets.mapNotNull { db.get(it)?.notionPageId }.toSet()
+                    notionPayments = notionPayments.filterNot { it.notionPageId in changedPages }
                     if (result.isSuccess && db.waitingIds().isEmpty()) retryDelayMs = 5_000L
                     scheduleInAppRetryIfNeeded()
                     status()
@@ -337,12 +345,14 @@ internal class ExpenseUi(
                     active--
                     status()
                     result.onSuccess {
+                        if (fromNotion) notionPayments = notionPayments.filterNot { it.notionPageId == p.notionPageId }
                         val text = when {
                             fromNotion && fromApp -> "Deleted from Notion and PayNote."
                             fromNotion -> "Deleted from Notion. Payment kept in PayNote."
                             else -> "Deleted from PayNote. Payment kept in Notion."
                         }
                         Toast.makeText(activity, text, Toast.LENGTH_SHORT).show()
+                        if (fromApp && !fromNotion) refresh(silent = false)
                     }.onFailure { message(friendly(it)) }
                     changed()
                 }
@@ -350,12 +360,76 @@ internal class ExpenseUi(
         }
     }
 
-    private fun statusLabel(status: Status): String = when (status) {
-        Status.SUCCESS -> "Success"
-        Status.FAILED -> "Failed"
-        Status.PENDING -> "Pending"
-        Status.UNKNOWN, Status.INITIATED -> "Unknown"
+    internal var lastAddExpenseDialog: AlertDialog? = null
+
+    fun addExpense(saved: () -> Unit) {
+        if (api.schema.length() == 0) {
+            message("Connect your Notion expense table first to load its categories.")
+            return
+        }
+        val form = box()
+        form.label("Used for..")
+        val reason = form.input("", "What was this expense for?")
+        form.label("Amount (₹)")
+        val amount = form.input("", "0.00", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        reason.doAfterTextChanged { reason.error = null }
+        amount.doAfterTextChanged { amount.error = null }
+        form.label("Date")
+        var day = LocalDate.now().toString()
+        lateinit var date: Button
+        date = form.button(day) { activity.datePicker(day) { day = it; date.text = it } }
+        form.label("Category")
+        val fields = ExpenseFields(activity.column().also(form::addView), api.schema, "", JSONObject(),
+            if (api.connected) ::add else null)
+        form.label("Records an expense only. No payment will be made.")
+        val dialog = AlertDialog.Builder(activity).setTitle("Add expense")
+            .setView(ScrollView(activity).apply { addView(form) })
+            .setNegativeButton("Cancel", null).setPositiveButton("Update on Notion", null).create()
+        lastAddExpenseDialog = dialog
+        dialog.shade().show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val paise = runCatching { amount.text.toString().toBigDecimal().movePointRight(2).longValueExact() }.getOrNull()
+            var valid = true
+            if (reason.text.isBlank()) { reason.error = "Enter what this expense is for."; valid = false }
+            if (paise == null || paise <= 0) { amount.error = "Enter a positive amount with up to two decimal places."; valid = false }
+            if (!fields.fieldsFilled()) { fields.markMissing(); valid = false }
+            if (!valid) return@setOnClickListener
+            val timestamp = LocalDate.parse(day).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val id = try {
+                db.record(Payee("", "Manual entry"), paise!!, reason.text.toString().trim(),
+                    fields.category, fields.extras().toString(), "Manual entry", time = timestamp, manualSync = true)
+            } catch (_: android.database.SQLException) {
+                message("Could not save this expense. Check your storage and try again.")
+                return@setOnClickListener
+            }
+            dialog.dismiss()
+            saved()
+            changed()
+            autoSync(listOf(id))
+            if (!api.connected) {
+                Toast.makeText(activity, "Expense saved. Connect Notion to upload it.", Toast.LENGTH_LONG).show()
+                connect()
+            }
+        }
     }
+
+    private fun statusLabel(status: Status): String = paymentStatusLabel(status)
+
+    internal var lastPaymentStatusDialog: AlertDialog? = null
+
+    fun paymentStatusMenu(p: Payment) {
+        val options = listOf(Status.SUCCESS, Status.PENDING, Status.NOT_DONE, Status.FAILED, Status.UNKNOWN)
+        lastPaymentStatusDialog = AlertDialog.Builder(activity).setTitle("Payment status · check your UPI app")
+            .setItems((options.map(::statusLabel) + "Update on Notion").toTypedArray()) { _, index ->
+                if (index == options.size) addToNotion(p)
+                else {
+                    db.setStatus(p.id, options[index])
+                    changed()
+                    if (db.get(p.id)?.canSync == true) autoSync(listOf(p.id))
+                }
+            }.setNegativeButton("Cancel", null).show().also { it.shade() }
+    }
+
 
     fun editor(p: Payment) {
         val form = box()
@@ -378,7 +452,7 @@ internal class ExpenseUi(
             if (api.connected) ::add else null,
             afterCategory = if (p.notionOnly) null else { box ->
                 box.label("Payment status")
-                val statusOptions = listOf(Status.SUCCESS, Status.UNKNOWN, Status.PENDING, Status.FAILED)
+                val statusOptions = listOf(Status.SUCCESS, Status.UNKNOWN, Status.PENDING, Status.NOT_DONE, Status.FAILED)
                 lateinit var statusButton: Button
                 statusButton = box.button(statusLabel(chosenStatus)) {
                     AlertDialog.Builder(activity).setTitle("Payment status")
@@ -394,12 +468,6 @@ internal class ExpenseUi(
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save", null)
             .create()
-        if (p.notionOnly || !p.notionPageId.isNullOrBlank()) {
-            form.button("Delete from Notion") {
-                dialog.dismiss()
-                deleteFromNotion(p)
-            }
-        }
         lastEditorDialog = dialog
         dialog.shade().show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -426,7 +494,7 @@ internal class ExpenseUi(
             }
             db.edit(updated)
             dialog.dismiss()
-            if (chosenStatus != Status.FAILED) {
+            if (db.get(updated.id)?.canSync == true) {
                 val missing = missingExpenseField(updated, api.schema)
                 if (missing != null) {
                     db.markSyncIssue(updated.id, "$missing is not filled.", waiting = false)
@@ -435,7 +503,7 @@ internal class ExpenseUi(
                 }
             }
             changed()
-            if (chosenStatus != Status.FAILED || !p.notionPageId.isNullOrBlank()) {
+            if (db.get(updated.id)?.canSync == true) {
                 autoSync(listOf(updated.id))
             }
         }

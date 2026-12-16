@@ -11,11 +11,13 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-enum class Status { SUCCESS, INITIATED, FAILED, UNKNOWN, PENDING }
+enum class Status { SUCCESS, INITIATED, FAILED, UNKNOWN, PENDING, NOT_DONE }
 
-data class Payee(val id: String, val name: String) {
+data class Payee(val id: String, val name: String, val originalQr: String? = null) {
     companion object {
         private val address = Regex("[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+")
+        private val parameterName = Regex("[A-Za-z0-9_.-]+")
+        private val paymentKeys = setOf("pa", "pn", "am", "mam", "cu", "sign", "tn")
         private val mobile = Regex("[6-9][0-9]{9}")
         fun fromMobile(input: String): Payee? {
             val number = input.trim().replace(" ", "").replace("-", "").removePrefix("+91")
@@ -23,13 +25,38 @@ data class Payee(val id: String, val name: String) {
         }
 
         fun parse(raw: String): Payee? {
-            val uri = Uri.parse(raw)
+            if (raw.length > 8192 || raw.any { it.isISOControl() } ||
+                Regex("%(?![0-9A-Fa-f]{2})").containsMatchIn(raw)) return null
+            // Some printed QRs use literal spaces in the display name. Never rewrite a signature.
+            val signed = raw.substringAfter('?').split('&').any { it.substringBefore('=').equals("sign", true) }
+            val request = if (signed) raw else raw.trimEnd('&').replace(" ", "%20")
+            val uri = Uri.parse(request)
             if (!uri.scheme.equals("upi", true) || !uri.encodedAuthority.equals("pay", true)
                 || !uri.encodedPath.isNullOrEmpty() || uri.fragment != null) return null
-            val id = uri.getQueryParameters("pa").singleOrNull()?.trim() ?: return null
+            // Reject ambiguous fields instead of letting PayNote and the payment app disagree.
+            val fields = uri.encodedQuery?.split('&') ?: return null
+            val keys = fields.map { it.substringBefore('=') }
+            val names = keys.map { it.lowercase(Locale.ROOT) }
+            if (names.distinct().size != names.size || keys.any { !parameterName.matches(it) }) return null
+            if (keys.any { it.lowercase(Locale.ROOT) in paymentKeys && it != it.lowercase(Locale.ROOT) }) return null
+            if (fields.any { '=' !in it || Uri.decode(it).any { c -> c.isISOControl() || c == '\uFFFD' } }) return null
+            if (signed && (keys.last() != "sign" || uri.getQueryParameter("sign").isNullOrBlank())) return null
+            val id = uri.getQueryParameters("pa").singleOrNull() ?: return null
+            if (uri.getQueryParameter("cu")?.let { it != "INR" } == true) return null
+            for (key in listOf("am", "mam")) {
+                val value = uri.getQueryParameter(key) ?: continue
+                if (parseQrAmount(value) == null) return null
+            }
             val name = uri.getQueryParameter("pn")?.trim().orEmpty()
-            return fromDetails(id, name)
+            val payee = fromDetails(id, name)?.copy(originalQr = request) ?: return null
+            if ((payee.fixedAmount ?: Long.MAX_VALUE) < (payee.minimumAmount ?: 0)) return null
+            return payee
         }
+
+        private fun parseQrAmount(value: String): Long? = try {
+            if (!Regex("[0-9]+(\\.[0-9]{1,2})?").matches(value)) null
+            else BigDecimal(value).movePointRight(2).longValueExact().takeIf { it >= 0 }
+        } catch (_: ArithmeticException) { null }
 
         fun fromDetails(id: String, name: String): Payee? {
             if (id.length > 255 || !address.matches(id)) return null
@@ -41,12 +68,33 @@ data class Payee(val id: String, val name: String) {
     val isMobile: Boolean get() = mobile.matches(id)
     val identifierLabel: String get() = if (isMobile) "Mobile number" else "UPI ID"
 
+    private val qrUri: Uri? get() = originalQr?.let(Uri::parse)
+    val isSignedQr: Boolean get() = qrUri?.queryParameterNames?.contains("sign") == true
+    val fixedAmount: Long? get() = qrUri?.getQueryParameter("am")?.let(::parseQrAmount)?.takeIf { it > 0 }
+    val minimumAmount: Long? get() = qrUri?.getQueryParameter("mam")?.let(::parseQrAmount)
+
     fun paymentUri(paise: Long, note: String): Uri {
-        require(!isMobile) { "A QR payment requires a UPI address." }
-        return Uri.Builder()
-        .scheme("upi").authority("pay").appendQueryParameter("pa", id)
-        .appendQueryParameter("pn", name).appendQueryParameter("am", String.format(Locale.US, "%.2f", BigDecimal.valueOf(paise, 2)))
-        .appendQueryParameter("tn", note).appendQueryParameter("cu", "INR").build()
+        require(!isMobile && paise > 0) { "A QR payment requires a UPI address and positive amount." }
+        require(fixedAmount == null || fixedAmount == paise) { "Use the amount specified by this QR code." }
+        require(paise >= (minimumAmount ?: 0)) { "The amount is below this QR code's minimum." }
+        val original = qrUri
+        if (original != null) {
+            require(parse(original.toString())?.id == id) { "Scan the QR code again." }
+            // A signature covers the original URI. Even re-encoding it invalidates it.
+            if (isSignedQr) return original
+            // Preserve every original field byte-for-byte. Only fill an open amount and
+            // an absent note/currency; never replace merchant routing or order metadata.
+            val parts = original.encodedQuery.orEmpty().split('&').filterNot {
+                Uri.decode(it.substringBefore('=')) == "am" && fixedAmount == null
+            }.toMutableList()
+            if (fixedAmount == null) parts.add("am=" + decimal(paise))
+            if (original.getQueryParameter("tn") == null && note.isNotBlank()) parts.add("tn=" + Uri.encode(note))
+            if (original.getQueryParameter("cu") == null) parts.add("cu=INR")
+            return original.buildUpon().encodedQuery(parts.joinToString("&")).build()
+        }
+        return Uri.Builder().scheme("upi").authority("pay").appendQueryParameter("pa", id)
+            .appendQueryParameter("pn", name).appendQueryParameter("am", decimal(paise))
+            .appendQueryParameter("tn", note).appendQueryParameter("cu", "INR").build()
     }
 }
 
@@ -61,9 +109,21 @@ data class Payment(val id: Long, val payee: Payee, val amount: Long, val note: S
                    val extra: String = "{}", val source: String = "", val marker: String = "",
                    val revision: Long = 0, val localDate: String = "", val upiApp: String = "",
                    val notionRemoved: Boolean = false, val syncError: String = "",
-                   val waitingSync: Boolean = false, val notionOnly: Boolean = false)
+                   val waitingSync: Boolean = false, val notionOnly: Boolean = false,
+                   val manualSync: Boolean = false, val resultOrigin: String = "") {
+    val isManualEntry get() = upiApp == "Manual entry" && payee.id.isEmpty()
+    val canSync: Boolean get() = status == Status.SUCCESS || manualSync
+}
 
-class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, "quickupi.db", null, 5) {
+fun paymentStatusLabel(status: Status): String = when (status) {
+    Status.SUCCESS -> "Payment successful"
+    Status.FAILED -> "Payment failed"
+    Status.PENDING -> "Payment pending"
+    Status.NOT_DONE -> "Payment not done"
+    Status.UNKNOWN, Status.INITIATED -> "Payment not verified"
+}
+
+class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, "quickupi.db", null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         // Store rupees as integer paise for exact sums.
         db.execSQL("""CREATE TABLE payments (
@@ -75,6 +135,7 @@ class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, 
             notion_synced INTEGER NOT NULL DEFAULT 0)""")
         addExpenseFields(db)
         addAutoSyncFields(db)
+        addPaymentConfirmationFields(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -86,6 +147,7 @@ class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         if (oldVersion < 3) addExpenseFields(db)
         if (oldVersion < 4) db.execSQL("ALTER TABLE payments ADD COLUMN upi_app TEXT NOT NULL DEFAULT ''")
         if (oldVersion < 5) addAutoSyncFields(db)
+        if (oldVersion < 6) addPaymentConfirmationFields(db)
     }
 
     private fun addExpenseFields(db: SQLiteDatabase) {
@@ -107,6 +169,13 @@ class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         db.execSQL("ALTER TABLE payments ADD COLUMN waiting_sync INTEGER NOT NULL DEFAULT 0")
     }
 
+    private fun addPaymentConfirmationFields(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE payments ADD COLUMN manual_sync INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE payments ADD COLUMN result_origin TEXT NOT NULL DEFAULT ''")
+        // Old releases queued UNKNOWN/PENDING automatically. Do not carry that consent forward.
+        db.execSQL("UPDATE payments SET waiting_sync=0,sync_error='' WHERE result!='SUCCESS'")
+    }
+
     fun record(
         payee: Payee,
         paise: Long,
@@ -115,7 +184,8 @@ class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         extra: String = "{}",
         upiApp: String = "",
         time: Long = System.currentTimeMillis(),
-        resultStatus: Status = Status.UNKNOWN
+        resultStatus: Status = Status.UNKNOWN,
+        manualSync: Boolean = false
     ): Long {
         val sql = writableDatabase
         sql.beginTransaction()
@@ -136,30 +206,41 @@ class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, 
                 put("category", category)
                 put("extra", extra)
                 put("upi_app", upiApp)
-                put("waiting_sync", if (resultStatus != Status.FAILED) 1 else 0)
+                put("manual_sync", if (manualSync) 1 else 0)
+                put("waiting_sync", if (resultStatus == Status.SUCCESS || manualSync) 1 else 0)
             })
             sql.setTransactionSuccessful()
             return id
         } finally { sql.endTransaction() }
     }
 
-    fun setStatus(id: Long, status: Status) {
+    fun setStatus(id: Long, status: Status, origin: String = "user") {
         writableDatabase.execSQL(
-            """UPDATE payments SET result=?,revision=revision+1,notion_synced=0,sync_error='',
-               waiting_sync=CASE WHEN ?!='FAILED' OR notion_page_id IS NOT NULL THEN 1 ELSE 0 END
+            """UPDATE payments SET result=?,result_origin=?,revision=revision+1,notion_synced=0,sync_error='',
+               waiting_sync=CASE WHEN ?='SUCCESS' OR manual_sync=1 THEN 1 ELSE 0 END
                WHERE id=?""",
-            arrayOf(status.name, status.name, id)
+            arrayOf(status.name, origin, status.name, id)
         )
+    }
+
+    fun applyAppResult(id: Long, status: Status?): Boolean {
+        if (status == null) return false
+        val payment = get(id) ?: return false
+        if (payment.resultOrigin == "user") return false
+        if (payment.status == status && payment.resultOrigin == "upi_app") return false
+        setStatus(id, status, origin = "upi_app")
+        return true
     }
 
     fun edit(p: Payment) {
         writableDatabase.execSQL(
             """UPDATE payments SET amount=?,message=?,timestamp=?,local_date=?,result=?,
-               category=?,extra=?,revision=revision+1,notion_synced=0,notion_removed=0,sync_error='',
-               waiting_sync=CASE WHEN ?!='FAILED' OR notion_page_id IS NOT NULL THEN 1 ELSE 0 END
+               category=?,extra=?,result_origin=CASE WHEN result!=? THEN 'user' ELSE result_origin END,
+               revision=revision+1,notion_synced=0,notion_removed=0,sync_error='',
+               waiting_sync=CASE WHEN ?='SUCCESS' OR manual_sync=1 THEN 1 ELSE 0 END
                WHERE id=?""",
             arrayOf(p.amount, p.note, p.time, p.localDate, p.status.name, p.category, p.extra,
-                p.status.name, p.id)
+                p.status.name, p.status.name, p.id)
         )
     }
 
@@ -214,18 +295,16 @@ class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, 
 
     fun requeueRemoved(id: Long) {
         writableDatabase.execSQL(
-            "UPDATE payments SET notion_removed=0,sync_error='',waiting_sync=1 WHERE id=?",
+            "UPDATE payments SET manual_sync=1,notion_removed=0,notion_synced=0,sync_error='',waiting_sync=1,revision=revision+1 WHERE id=?",
             arrayOf(id)
         )
     }
 
     fun waitingIds(): List<Long> = readableDatabase.rawQuery(
         """SELECT id FROM payments
-           WHERE notion_removed=0
-             AND (
-               (result!='FAILED' AND notion_synced=0 AND (waiting_sync=1 OR sync_error=''))
-               OR (result='FAILED' AND notion_page_id IS NOT NULL)
-             )
+           WHERE notion_removed=0 AND notion_synced=0
+             AND (result='SUCCESS' OR manual_sync=1)
+             AND (waiting_sync=1 OR sync_error='')
            ORDER BY timestamp DESC,id DESC""",
         null
     ).use { cursor ->
@@ -240,7 +319,7 @@ class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, 
     fun all(): List<Payment> = query(" ORDER BY timestamp DESC,id DESC",null)
     private fun query(clause: String, args: Array<String>?): List<Payment> = readableDatabase.rawQuery(
         """SELECT id,upi_id,payee_name,amount,message,timestamp,result,category,notion_page_id,notion_synced,
-           extra,source,marker,revision,local_date,upi_app,notion_removed,sync_error,waiting_sync FROM payments""" + clause, args
+           extra,source,marker,revision,local_date,upi_app,notion_removed,sync_error,waiting_sync,manual_sync,result_origin FROM payments""" + clause, args
     ).use { cursor ->
         buildList {
             while (cursor.moveToNext()) add(Payment(cursor.getLong(0),
@@ -250,20 +329,32 @@ class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, 
                 if (cursor.isNull(8)) null else cursor.getString(8),
                 cursor.getInt(9) == 1, cursor.getString(10), cursor.getString(11), cursor.getString(12),
                 cursor.getLong(13), cursor.getString(14), cursor.getString(15),
-                cursor.getInt(16) == 1, cursor.getString(17).orEmpty(), cursor.getInt(18) == 1))
+                cursor.getInt(16) == 1, cursor.getString(17).orEmpty(), cursor.getInt(18) == 1,
+                manualSync = cursor.getInt(19) == 1, resultOrigin = cursor.getString(20).orEmpty()))
         }
     }
 }
 
+/** A missing, malformed or conflicting response is never evidence of payment. */
 fun returnedStatus(response: String?): Status? {
     if (response.isNullOrBlank()) return null
-    val fields = response.trim().removePrefix("?").split('&')
-    val value = fields.firstOrNull { it.substringBefore('=').equals("status", true) }
-        ?.substringAfter('=') ?: response
-    return when (Uri.decode(value).trim().uppercase(Locale.ROOT)) {
+    val raw = response.trim().removePrefix("?")
+    val statuses = if ('=' in raw || '&' in raw) raw.split('&').filter {
+        Uri.decode(it.substringBefore('=')).equals("status", true)
+    }.map { Uri.decode(it.substringAfter('=', "")) } else listOf(raw)
+    if (statuses.size != 1) return null
+    return when (statuses.single().trim().uppercase(Locale.ROOT)) {
         "SUCCESS" -> Status.SUCCESS
         "SUBMITTED", "PENDING" -> Status.PENDING
         "FAILURE", "FAILED" -> Status.FAILED
         else -> null
     }
 }
+
+fun returnedPaymentStatus(data: android.content.Intent?): Status? = runCatching {
+    if (data == null) return@runCatching null
+    val keys = listOf("response", "Status", "status", "STATUS").filter(data::hasExtra)
+    if (keys.isEmpty()) return@runCatching null
+    val statuses = keys.map { returnedStatus(data.getStringExtra(it)) }
+    if (statuses.any { it == null } || statuses.distinct().size != 1) null else statuses.single()
+}.getOrNull()

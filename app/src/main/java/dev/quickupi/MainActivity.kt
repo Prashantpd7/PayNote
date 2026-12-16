@@ -19,6 +19,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import androidx.activity.ComponentActivity
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.activity.result.contract.ActivityResultContracts
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -71,6 +72,9 @@ class MainActivity : ComponentActivity() {
     private enum class Page { HOME, SCAN, NUMBER, PAY, HISTORY }
     private lateinit var pages: ViewFlipper
     private var page = Page.HOME
+    private var historyQuery = ""
+    private var historyMonth: YearMonth? = null
+    internal var lastHistoryMonthDialog: AlertDialog? = null
     private var report = ReportRange()
     private var senderLabel = ""
     private var cameraRequested = false
@@ -83,8 +87,10 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null && page == Page.SCAN) {
-            camera.scanFile(uri)
+        if (page == Page.SCAN) {
+            if (uri != null) camera.scanFile(uri)
+            else if (allowed(Manifest.permission.CAMERA)) camera.start()
+            else hint("Pick a QR image or allow camera access.")
         }
     }
     private val cameraSettings = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -94,32 +100,26 @@ class MainActivity : ComponentActivity() {
         if (it) exportPdf() else toast("Downloads permission is needed to save the PDF.")
     }
     private val paymentResult = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val status = returnedStatus(result.data?.getStringExtra("response"))
-        val attempt = pendingAttempt ?: return@registerForActivityResult
-        var returnedId = attempt.committedId
-        if (returnedId == 0L) {
-            if (result.resultCode == RESULT_OK || status != null) {
-                returnedId = commitPendingAttempt(status ?: Status.UNKNOWN)
-            } else {
-                // Keep pendingAttempt until onStop() (if leaving for a singleTask app) or
-                // onResume() (if the user cancelled the chooser without leaving PayNote).
-                return@registerForActivityResult
-            }
-        } else if (status != null && status != Status.UNKNOWN) {
+        val status = returnedPaymentStatus(result.data)
+        val attempt = pendingAttempt
+        val returnedId = attempt?.committedId?.takeIf { it > 0 }
+            ?: getSharedPreferences("payment_return", MODE_PRIVATE).getLong("id", 0)
+        if (returnedId > 0 && status != null) {
             try {
-                db.setStatus(returnedId, status)
+                if (db.applyAppResult(returnedId, status) && db.get(returnedId)?.canSync == true) {
+                    expenses.autoSync(listOf(returnedId))
+                }
             } catch (_: android.database.SQLException) {
                 toast("Could not update payment. Check its status in history.")
             }
         }
+        // RESULT_OK/CANCELED alone does not establish whether money moved.
+        // Keep the durable attempt association for apps that deliver a late callback.
         awaitingExternalApp = false
         pendingAttempt = null
         pay.isEnabled = true
         updatePayState()
         refresh()
-        if (returnedId > 0 && status != null && status != Status.UNKNOWN) {
-            expenses.autoSync(listOf(returnedId))
-        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -138,15 +138,13 @@ class MainActivity : ComponentActivity() {
         expenses = ExpenseUi(this, db, changed = {
             refresh()
             if (fieldSchema != expenses.api.schema.toString()) renderFields(fields.category,fields.extras())
-        }, deleteFromNotion = { row ->
-            confirmDelete(row, fromNotion = true, fromApp = false)
         })
         expenses.status()
         findViewById<Button>(R.id.notion).setOnClickListener { expenses.connect() }
         renderFields(savedInstanceState?.getString("draftCategory").orEmpty(),JSONObject(savedInstanceState?.getString("draftExtra") ?: "{}"))
         savedInstanceState?.let {
             val id = it.getString("upi")
-            if (id != null) selected = Payee(id, it.getString("name") ?: id)
+            if (id != null) selected = it.getString("originalQr")?.let(Payee::parse) ?: Payee(id, it.getString("name") ?: id)
             val pendingId = it.getString("pendingPayeeId")
             if (pendingId != null) {
                 pendingAttempt = PendingPayment(
@@ -162,6 +160,8 @@ class MainActivity : ComponentActivity() {
             }
             awaitingExternalApp = it.getBoolean("awaitingExternalApp")
             page = Page.valueOf(it.getString("page") ?: Page.HOME.name)
+            historyQuery = it.getString("historyQuery").orEmpty()
+            historyMonth = it.getString("historyMonth")?.let { value -> runCatching { YearMonth.parse(value) }.getOrNull() }
             report = ReportRange(it.getString("from")?.let(LocalDate::parse), it.getString("until")?.let(LocalDate::parse))
             senderLabel = it.getString("sender").orEmpty()
             cameraRequested = it.getBoolean("cameraRequested")
@@ -178,7 +178,14 @@ class MainActivity : ComponentActivity() {
         listOf(R.id.scanBack, R.id.numberBack, R.id.payClose, R.id.historyBack).forEach { id ->
             findViewById<View>(id).setOnClickListener { show(Page.HOME) }
         }
-        findViewById<Button>(R.id.pickImage).setOnClickListener { pickImage.launch("image/*") }
+        findViewById<Button>(R.id.pickImage).setOnClickListener {
+            camera.stop()
+            try {
+                pickImage.launch("image/*")
+            } catch (_: ActivityNotFoundException) {
+                hint("No image picker available. Tap Rescan to use the camera.")
+            }
+        }
         findViewById<Button>(R.id.reset).setOnClickListener { startCamera() }
         findViewById<Button>(R.id.lookup).setOnClickListener { checkNumber() }
         findViewById<EditText>(R.id.mobile).setOnEditorActionListener { _, action, _ ->
@@ -204,6 +211,7 @@ class MainActivity : ComponentActivity() {
                 } else if (page == Page.HOME) finish() else show(Page.HOME)
             }
         })
+        setupHistoryControls()
         show(page, restoring = savedInstanceState != null)
     }
 
@@ -233,9 +241,6 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         unregisterNetworkRetry()
-        if (awaitingExternalApp && pendingAttempt?.committedId == 0L) {
-            commitPendingAttempt()
-        }
     }
 
     private fun registerNetworkRetry() {
@@ -307,11 +312,18 @@ class MainActivity : ComponentActivity() {
                 findViewById<TextView>(R.id.payHint).visibility = if (recipient.isMobile) View.VISIBLE else View.GONE
                 applyUpiApp()
                 if (!restoring) {
-                    amount.text.clear()
+                    amount.setText(recipient.fixedAmount?.let(::decimal).orEmpty())
                     amount.error = null
                     note.text.clear()
                     note.error = null
                     renderFields()
+                }
+                amount.isEnabled = recipient.fixedAmount == null
+                if (recipient.isSignedQr) {
+                    findViewById<TextView>(R.id.payHint).apply {
+                        visibility = View.VISIBLE
+                        text = "This QR's payment details are protected. Your expense note stays in PayNote. Confirm the amount in your UPI app before paying."
+                    }
                 }
                 updatePayState()
             }
@@ -379,6 +391,12 @@ class MainActivity : ComponentActivity() {
         val paid = paise!!
         val message = note.text.toString()
         val app = upiApp ?: UpiApps.selected(this).also { upiApp = it }
+        val uri = if (recipient.isMobile) null else try {
+            recipient.paymentUri(paid, message)
+        } catch (e: IllegalArgumentException) {
+            amount.error = e.message
+            return
+        }
         pendingAttempt = PendingPayment(
             payee = recipient,
             amount = paid,
@@ -395,7 +413,7 @@ class MainActivity : ComponentActivity() {
             payByNumber(recipient, app)
             return
         }
-        val uri = recipient.paymentUri(paid, message)
+        requireNotNull(uri)
         if (app == null) return fallback(uri, recipient)
         for (direct in UpiApps.paymentIntents(app, uri)) {
             if (direct.resolveActivity(packageManager) == null) continue
@@ -468,6 +486,7 @@ class MainActivity : ComponentActivity() {
         awaitingExternalApp = true
         try {
             startActivity(intent)
+            commitPendingAttempt()
         } catch (e: RuntimeException) {
             awaitingExternalApp = false
             throw e
@@ -478,6 +497,7 @@ class MainActivity : ComponentActivity() {
         awaitingExternalApp = true
         try {
             paymentResult.launch(intent)
+            commitPendingAttempt()
         } catch (e: RuntimeException) {
             awaitingExternalApp = false
             throw e
@@ -486,6 +506,7 @@ class MainActivity : ComponentActivity() {
 
     private fun commitPendingAttempt(resultStatus: Status = Status.UNKNOWN): Long {
         val attempt = pendingAttempt ?: return 0L
+        if (attempt.committedId > 0) return attempt.committedId
         return try {
             val id = db.record(
                 payee = attempt.payee,
@@ -499,8 +520,9 @@ class MainActivity : ComponentActivity() {
             )
             awaitingExternalApp = false
             pendingAttempt = attempt.copy(committedId = id)
+            getSharedPreferences("payment_return", MODE_PRIVATE).edit().putLong("id", id).commit()
             show(Page.HISTORY)
-            if (resultStatus != Status.FAILED) {
+            if (resultStatus == Status.SUCCESS) {
                 expenses.autoSync(listOf(id))
             }
             id
@@ -671,7 +693,12 @@ class MainActivity : ComponentActivity() {
         add("Date and time", if (p.time == 0L) "" else dateTime(p.time))
         if (!p.notionOnly || p.upiApp.isNotBlank()) add("UPI app", p.upiApp.ifBlank { "App not recorded" })
         if (!p.notionOnly || p.status != Status.UNKNOWN) {
-            add("Status", p.status.name.lowercase(Locale.ENGLISH).replaceFirstChar { it.uppercase() })
+            add("Status", paymentStatusLabel(p.status))
+            add("Status source", when (p.resultOrigin) {
+                "user" -> "Confirmed by you"
+                "upi_app" -> "Reported by UPI app (not bank verified)"
+                else -> "No verified payment result"
+            })
         }
         val extras = runCatching { JSONObject(p.extra) }.getOrDefault(JSONObject())
         for (field in expenses.api.schema.extraFields()) {
@@ -699,10 +726,117 @@ class MainActivity : ComponentActivity() {
             .setPositiveButton("Close", null).show().shade()
     }
 
+    private fun setupHistoryControls() {
+        val search = findViewById<EditText>(R.id.historySearch)
+        val list = findViewById<ListView>(R.id.historyList)
+        findViewById<SwipeRefreshLayout>(R.id.historyRefresh).apply {
+            setColorSchemeColors(android.graphics.Color.parseColor("#075747"))
+            setOnRefreshListener {
+                hideKeyboard()
+                expenses.refresh(force = true, silent = true)
+                refresh()
+            }
+        }
+        search.setText(historyQuery)
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                historyQuery = s.toString()
+                refresh()
+                list.setSelection(0)
+            }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        search.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_SEARCH) { hideKeyboard(); true } else false
+        }
+        findViewById<View>(R.id.clearHistorySearch).setOnClickListener { search.text.clear() }
+        findViewById<View>(R.id.clearHistoryFilters).setOnClickListener {
+            historyMonth = null
+            search.text.clear()
+            hideKeyboard()
+            search.clearFocus()
+            refresh()
+            list.setSelection(0)
+        }
+        findViewById<View>(R.id.historyMonth).setOnClickListener {
+            hideKeyboard()
+            search.clearFocus()
+            val months = history.allRows.map { YearMonth.from(paymentDate(it)) }.distinct().sortedDescending()
+            val labels = listOf("All months") + months.map { it.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH)) }
+            val selectedIndex = historyMonth?.let { months.indexOf(it) + 1 } ?: 0
+            lastHistoryMonthDialog = AlertDialog.Builder(this).setTitle("Filter by month")
+                .setSingleChoiceItems(labels.toTypedArray(), selectedIndex) { dialog, index ->
+                    historyMonth = if (index == 0) null else months[index - 1]
+                    refresh()
+                    list.setSelection(0)
+                    dialog.dismiss()
+                }.setNegativeButton("Cancel", null).show().also { it.shade() }
+        }
+        findViewById<View>(R.id.addExpense).setOnClickListener {
+            hideKeyboard()
+            expenses.addExpense {
+                historyMonth = null
+                search.text.clear()
+                search.clearFocus()
+                refresh()
+            }
+        }
+        list.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {
+                if (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL) hideKeyboard()
+            }
+            override fun onScroll(view: AbsListView?, first: Int, visible: Int, total: Int) {
+                val scrolled = first > 0 || (view?.getChildAt(0)?.top ?: 0) < -16
+                findViewById<View>(R.id.historyTop).visibility = if (scrolled && total > 0) View.VISIBLE else View.INVISIBLE
+            }
+        })
+        findViewById<View>(R.id.historyTop).setOnClickListener {
+            hideKeyboard()
+            list.setSelection(0)
+        }
+        findViewById<View>(R.id.historyLoadingRow).setOnClickListener {
+            if (!expenses.historyLoading) expenses.refresh(silent = false)
+        }
+    }
+
+    private fun updateHistoryControls() {
+        val search = findViewById<EditText>(R.id.historySearch)
+        val filtered = historyQuery.isNotEmpty() || historyMonth != null
+        findViewById<View>(R.id.clearHistorySearch).visibility = if (historyQuery.isNotEmpty()) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.clearHistoryFilters).visibility = if (filtered) View.VISIBLE else View.GONE
+        findViewById<Button>(R.id.historyMonth).apply {
+            text = historyMonth?.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH)) ?: "All months"
+            isSelected = historyMonth != null
+            contentDescription = "Filter by month, $text"
+        }
+    }
+
     private fun refresh() {
         history.reload(db.all(), expenses.notionPayments)
         history.notifyDataSetChanged()
-        findViewById<View>(R.id.empty).visibility = if (history.rows.isEmpty()) View.VISIBLE else View.GONE
+        updateHistoryControls()
+        val loading = expenses.historyLoading
+        val swipe = findViewById<SwipeRefreshLayout>(R.id.historyRefresh)
+        if (!loading && swipe.isRefreshing) swipe.isRefreshing = false
+        val error = expenses.historyError
+        val cached = expenses.historyFromCache && expenses.notionPayments.isNotEmpty()
+        findViewById<View>(R.id.historyLoadingRow).visibility = if (!swipe.isRefreshing && (loading || error.isNotEmpty() || cached)) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.historyProgress).visibility = if (loading) View.VISIBLE else View.GONE
+        findViewById<TextView>(R.id.historyLoadingText).text = when {
+            loading && history.allRows.isEmpty() -> "Loading Notion history…"
+            loading -> "Showing saved history · refreshing Notion…"
+            error.isNotEmpty() -> if (history.allRows.isNotEmpty()) "Showing saved history. $error" else error
+            else -> "Showing saved Notion history · tap to refresh"
+        }
+        findViewById<TextView>(R.id.empty).apply {
+            visibility = if (history.rows.isEmpty() && !loading) View.VISIBLE else View.GONE
+            text = when {
+                historyQuery.isNotBlank() || historyMonth != null -> "No matching payments. Try another search or clear the filters."
+                error.isNotEmpty() -> "Your Notion history could not be loaded. Tap the message above to retry."
+                else -> "No payments recorded yet. Tap + to add an expense."
+            }
+        }
     }
 
     private fun selectRange() {
@@ -752,7 +886,7 @@ class MainActivity : ComponentActivity() {
     private fun exportPdf() {
         if (!export.isEnabled) return
         export.isEnabled = false
-        val rows = history.rows.filter { report.includes(it.time) }
+        val rows = history.allRows.filter { report.includes(it.time) }
         val period = report.label
         val sender = senderLabel
         val context = applicationContext
@@ -769,10 +903,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString("historyQuery", historyQuery)
+        outState.putString("historyMonth", historyMonth?.toString())
         outState.putString("draftCategory",fields.category)
         outState.putString("draftExtra",fields.extras().toString())
         outState.putString("upi", selected?.id)
         outState.putString("name", selected?.name)
+        outState.putString("originalQr", selected?.originalQr)
         pendingAttempt?.let {
             outState.putString("pendingPayeeId", it.payee.id)
             outState.putString("pendingPayeeName", it.payee.name)
@@ -804,15 +941,18 @@ class MainActivity : ComponentActivity() {
 
     private inner class History : BaseAdapter() {
         var rows = emptyList<Payment>()
+        var allRows = emptyList<Payment>()
         private var entries = emptyList<Any>()
         private var groups = emptyMap<YearMonth,List<Payment>>()
         fun reload(localPayments: List<Payment>, notionPayments: List<Payment>) {
-            val notionPageIds = notionPayments.mapNotNull { it.notionPageId }.toSet()
-            rows = localPayments.filterNot {
+            val localOverrides = localPayments.filter { !it.notionSynced && it.source == expenses.api.source }
+                .mapNotNull { it.notionPageId }.toSet()
+            val remote = notionPayments.filterNot { it.notionPageId in localOverrides }
+            val notionPageIds = remote.mapNotNull { it.notionPageId }.toSet()
+            allRows = (localPayments.filterNot {
                 it.source == expenses.api.source && it.notionPageId?.let(notionPageIds::contains) == true
-            } +
-                notionPayments
-            rows = rows.sortedWith(compareByDescending<Payment> { it.time }.thenByDescending { it.id })
+            } + remote).sortedWith(compareByDescending<Payment> { it.time }.thenByDescending { it.id })
+            rows = filterHistory(allRows, historyQuery, historyMonth)
             groups = rows.groupBy { row ->
                 val date = runCatching { LocalDate.parse(row.localDate) }.getOrElse {
                     java.time.Instant.ofEpochMilli(row.time).atZone(ZoneId.systemDefault()).toLocalDate()
@@ -838,7 +978,7 @@ class MainActivity : ComponentActivity() {
                 val density = resources.displayMetrics.density
                 fun dp(value: Int) = (value * density).toInt()
                 return this@MainActivity.column().apply {
-                    setPadding(0, dp(16), 0, dp(8))
+                    setPadding(0, dp(if (position == 0) 2 else 16), 0, dp(6))
                     addView(LinearLayout(context).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = android.view.Gravity.CENTER_VERTICAL
@@ -874,7 +1014,7 @@ class MainActivity : ComponentActivity() {
             }
             updateButton.apply {
                 val syncingNow = expenses.syncing(row.id)
-                val missing = if (row.status != Status.FAILED && !row.notionSynced && !row.notionRemoved)
+                val missing = if (row.canSync && !row.notionSynced && !row.notionRemoved)
                     missingExpenseField(row, expenses.api.schema) else null
                 val colorHex: String
                 var backgroundRes = R.drawable.notion_waiting
@@ -891,29 +1031,19 @@ class MainActivity : ComponentActivity() {
                         backgroundRes = R.drawable.notion_updated
                         "Updated on Notion ✓"
                     }
-                    row.notionRemoved -> {
-                        if (row.status != Status.FAILED) {
-                            colorHex = "#A14F4F"
-                            backgroundRes = R.drawable.notion_attention
-                            clickable = true
-                            action = { expenses.addToNotion(row) }
-                            "Update on Notion"
-                        } else {
-                            colorHex = "#A14F4F"
-                            backgroundRes = R.drawable.notion_attention
-                            "Not on Notion"
-                        }
-                    }
-                    row.status == Status.FAILED -> {
+                    row.status != Status.SUCCESS && !row.manualSync -> {
                         colorHex = "#A43334"
                         backgroundRes = R.drawable.notion_attention
-                        if (!row.notionPageId.isNullOrBlank()) {
-                            clickable = true
-                            action = { expenses.sync(listOf(row.id)) }
-                            row.syncError.ifBlank { "Removing from Notion…" }
-                        } else {
-                            "Payment failed"
-                        }
+                        clickable = true
+                        action = { expenses.paymentStatusMenu(row) }
+                        paymentStatusLabel(row.status) + " · tap"
+                    }
+                    row.notionRemoved -> {
+                        colorHex = "#A14F4F"
+                        backgroundRes = R.drawable.notion_attention
+                        clickable = true
+                        action = { expenses.addToNotion(row) }
+                        "Update on Notion"
                     }
                     !expenses.api.connected -> {
                         colorHex = "#8A5A00"
@@ -958,6 +1088,16 @@ class MainActivity : ComponentActivity() {
             view.findViewById<TextView>(R.id.rowAmount).text = "₹${decimal(row.amount)}"
             view.findViewById<TextView>(R.id.rowNote).text = row.note.ifBlank { "No reason" }
             view.findViewById<TextView>(R.id.rowMeta).text = dateTime(row.time)
+            view.findViewById<TextView>(R.id.rowPaymentStatus).apply {
+                visibility = if (row.notionOnly || row.isManualEntry || (!row.canSync && !row.notionSynced)) View.GONE else View.VISIBLE
+                text = paymentStatusLabel(row.status) + when (row.resultOrigin) {
+                    "user" -> " · confirmed by you"
+                    "upi_app" -> " · reported by app"
+                    else -> ""
+                }
+                isEnabled = !expenses.syncing(row.id)
+                setOnClickListener { expenses.paymentStatusMenu(row) }
+            }
             // The UPI app that made this payment, for example PhonePe or Google Pay.
             view.findViewById<TextView>(R.id.rowApp).text =
                 if (row.notionOnly) "Notion" else row.upiApp.ifBlank { "App not recorded" }
