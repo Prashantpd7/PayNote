@@ -86,8 +86,8 @@ class QrCamera(private val owner: LifecycleOwner, private val view: PreviewView,
                 val image = requireNotNull(frame.image)
                 scan(InputImage.fromMediaImage(image, frame.imageInfo.rotationDegrees))
             } catch (_: Exception) {
-                qrDecoder.decodeAll(cameraSource(frame))
-            }
+                emptyList()
+            }.ifEmpty { qrDecoder.decodeAll(cameraSource(frame)) }
             if (codes.isNotEmpty()) main.execute { if (session == generation) accept(codes) }
         } finally {
             frame.close()
@@ -128,7 +128,7 @@ class QrCamera(private val owner: LifecycleOwner, private val view: PreviewView,
             val pixels = IntArray(bitmap.width * bitmap.height)
             bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
             val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
-            return qrDecoder.decodeAll(source).ifEmpty { qrDecoder.decodeAll(source.invert()) }
+            return qrDecoder.decodeAll(source)
         } finally {
             bitmap.recycle()
         }

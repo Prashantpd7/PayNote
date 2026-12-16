@@ -79,6 +79,29 @@ class MainActivity : ComponentActivity() {
     private var senderLabel = ""
     private var cameraRequested = false
     private var upiApp: UpiApp? = null
+    private var qrToSave: String? = null
+    internal var lastNativePaymentDialog: AlertDialog? = null
+    private val saveOriginalQr = registerForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+        val recipient = qrToSave?.let(Payee::parse)
+        qrToSave = null
+        if (uri != null && recipient != null) {
+            val resolver = contentResolver
+            thread {
+                val saved = runCatching {
+                    val bitmap = originalQrImage(recipient)
+                    try {
+                        requireNotNull(resolver.openOutputStream(uri)).use {
+                            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                        }
+                    } finally { bitmap.recycle() }
+                }.isSuccess
+                runOnUiThread {
+                    if (!isDestroyed) toast(if (saved) "QR saved. Select it from your UPI app's scanner."
+                        else "Could not save this QR. Use the original image or scan it directly.")
+                }
+            }
+        }
+    }
     internal var lastDeleteOptionsDialog: AlertDialog? = null
     internal var lastDeleteConfirmationDialog: AlertDialog? = null
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -125,6 +148,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        qrToSave = savedInstanceState?.getString("qrToSave")
         db = Payments(this)
         val list = findViewById<ListView>(R.id.historyList)
         pages = findViewById(R.id.pages)
@@ -201,6 +225,7 @@ class MainActivity : ComponentActivity() {
         note.addTextChangedListener(watcher)
         findViewById<Button>(R.id.chooseApp).setOnClickListener { chooseUpiApp() }
         pay.setOnClickListener { initiate() }
+        findViewById<Button>(R.id.nativePay).setOnClickListener { showNativePaymentHelp() }
         export.setOnClickListener { selectRange() }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -284,6 +309,7 @@ class MainActivity : ComponentActivity() {
     private fun updatePayState() {
         if (!::pay.isInitialized) return
         pay.alpha = if (pendingAttempt == null && formReady()) 1f else 0.45f
+        findViewById<Button>(R.id.nativePay).isEnabled = pendingAttempt == null
     }
 
     private fun show(next: Page, restoring: Boolean = false) {
@@ -310,6 +336,7 @@ class MainActivity : ComponentActivity() {
                 // Both flows open the UPI app the user picked. The number flow also copies the number.
                 upiApp = UpiApps.selected(this)
                 findViewById<TextView>(R.id.payHint).visibility = if (recipient.isMobile) View.VISIBLE else View.GONE
+                findViewById<Button>(R.id.nativePay).visibility = if (recipient.isMobile) View.GONE else View.VISIBLE
                 applyUpiApp()
                 if (!restoring) {
                     amount.setText(recipient.fixedAmount?.let(::decimal).orEmpty())
@@ -368,7 +395,7 @@ class MainActivity : ComponentActivity() {
         if (label.text != value) label.text = value
     }
 
-    private fun initiate() {
+    private fun initiate(inApp: Boolean = false) {
         if (pendingAttempt != null) return
         val recipient = selected ?: return toast("Scan a UPI QR code or enter a payee first.")
         // Every section must be filled. Empty ones get a red mark.
@@ -409,6 +436,10 @@ class MainActivity : ComponentActivity() {
         awaitingExternalApp = false
         pay.isEnabled = false
         updatePayState()
+        if (inApp) {
+            openForDirectPayment(recipient, app)
+            return
+        }
         if (recipient.isMobile) {
             payByNumber(recipient, app)
             return
@@ -425,6 +456,38 @@ class MainActivity : ComponentActivity() {
             }
         }
         appNotOpened(app, uri, recipient)
+    }
+
+    private fun showNativePaymentHelp() {
+        val recipient = selected ?: return
+        if (pendingAttempt != null) return
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Pay inside your UPI app")
+            .setMessage("If the payment link is declined, first check that the earlier attempt failed and no money was debited.\n\nOpen your UPI app and scan the original QR, or select its saved image in the scanner. For a personal transfer you can also paste the copied UPI ID. Confirm the recipient and amount there.\n\nSaving the QR keeps its original payment details; it does not add the amount or expense note entered here. Image payments may have lower limits.\n\nReturn to PayNote and confirm the actual payment status. Opening the app does not confirm payment.")
+            .setPositiveButton("Open UPI app") { _, _ -> initiate(inApp = true) }
+            .setNegativeButton("Cancel", null)
+        if (recipient.originalQr != null) builder.setNeutralButton("Save original QR") { _, _ ->
+            qrToSave = recipient.originalQr
+            saveOriginalQr.launch("PayNote-original-QR.png")
+        }
+        lastNativePaymentDialog = builder.show().also { it.shade() }
+    }
+
+    private fun openForDirectPayment(recipient: Payee, app: UpiApp?) {
+        val launch = app?.let { packageManager.getLaunchIntentForPackage(it.pkg) }
+        if (launch == null) {
+            clearPending()
+            toast("Choose an installed UPI app first.")
+            return
+        }
+        copyId(recipient)
+        try {
+            // Launch the app's home screen, not another payment deep link.
+            launchExternalPackage(launch)
+        } catch (_: RuntimeException) {
+            clearPending()
+            toast("Could not open ${app.name}. Open it from your home screen.")
+        }
     }
 
     /** Shows the saved UPI app on the pay button. */
@@ -910,6 +973,7 @@ class MainActivity : ComponentActivity() {
         outState.putString("upi", selected?.id)
         outState.putString("name", selected?.name)
         outState.putString("originalQr", selected?.originalQr)
+        outState.putString("qrToSave", qrToSave)
         pendingAttempt?.let {
             outState.putString("pendingPayeeId", it.payee.id)
             outState.putString("pendingPayeeName", it.payee.name)

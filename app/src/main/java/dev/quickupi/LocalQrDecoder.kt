@@ -20,6 +20,10 @@ internal class LocalQrDecoder {
     }
 
     fun decodeAll(source: LuminanceSource): List<String> {
+        return decodeOrientation(source).ifEmpty { decodeOrientation(source.invert()) }
+    }
+
+    private fun decodeOrientation(source: LuminanceSource): List<String> {
         val results = try {
             QRCodeMultiReader().decodeMultiple(BinaryBitmap(HybridBinarizer(source)),
                 mapOf(DecodeHintType.TRY_HARDER to true)).map { it.text }.distinct()

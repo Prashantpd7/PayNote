@@ -95,43 +95,16 @@ class StatementAndUpiTest {
     }
 
     @Test
-    fun upiAppsBuildDirectPackageScopedIntentsWithFallbackSchemes() {
-        val payee = Payee("9818198075@kotakbank", "REENA .")
-        val upiUri = payee.paymentUri(10000L, "For fun")
-
-        val gpay = UpiApp(
-            "com.google.android.apps.nbu.paisa.user",
-            "Google Pay",
-            listOf(UpiRoute("tez", "upi", "/pay"), UpiRoute("gpay", "upi", "/pay"))
-        )
-        val gpayIntents = UpiApps.paymentIntents(gpay, upiUri)
-        assertEquals(3, gpayIntents.size)
-        assertEquals(Intent.ACTION_VIEW, gpayIntents[0].action)
-        assertEquals("com.google.android.apps.nbu.paisa.user", gpayIntents[0].`package`)
-        assertEquals("upi", gpayIntents[0].data?.scheme)
-        assertEquals("tez", gpayIntents[1].data?.scheme)
-        assertEquals("upi", gpayIntents[1].data?.authority)
-        assertEquals("/pay", gpayIntents[1].data?.path)
-        assertEquals(upiUri.encodedQuery, gpayIntents[1].data?.encodedQuery)
-        assertEquals("gpay", gpayIntents[2].data?.scheme)
-
-        val amazon = UpiApp(
-            "in.amazon.mShop.android.shopping",
-            "Amazon Pay",
-            listOf(UpiRoute("amazonpay", "upi", "/pay"), UpiRoute("amazonpay", "pay"))
-        )
-        val amazonIntents = UpiApps.paymentIntents(amazon, upiUri)
-        assertEquals(3, amazonIntents.size)
-        assertEquals("in.amazon.mShop.android.shopping", amazonIntents[1].`package`)
-        assertEquals("amazonpay", amazonIntents[1].data?.scheme)
-        assertEquals("upi", amazonIntents[1].data?.authority)
-        assertEquals("/pay", amazonIntents[1].data?.path)
-        assertEquals("9818198075@kotakbank", amazonIntents[1].data?.getQueryParameter("pa"))
-        assertEquals("100.00", amazonIntents[1].data?.getQueryParameter("am"))
-        assertEquals("For fun", amazonIntents[1].data?.getQueryParameter("tn"))
-        assertEquals("pay", amazonIntents[2].data?.authority)
-        assertTrue(amazonIntents[2].data?.path.isNullOrEmpty())
-
+    fun upiAppsUseOnlyTheStandardPackageScopedRoute() {
+        val uri = Payee("person@bank", "Person").paymentUri(100, "Test")
+        for (pkg in listOf("com.phonepe.app", "com.google.android.apps.nbu.paisa.user",
+            "net.one97.paytm", "in.org.npci.upiapp", "some.bank.upi")) {
+            val intents = UpiApps.paymentIntents(UpiApp(pkg, "UPI app"), uri)
+            assertEquals(1, intents.size)
+            assertEquals(Intent.ACTION_VIEW, intents.single().action)
+            assertEquals(pkg, intents.single().`package`)
+            assertEquals(uri, intents.single().data)
+        }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         assertFalse(UpiApps.isEnabled(context, "dev.quickupi.nonexistent.package"))
         assertTrue(UpiApps.isEnabled(context, context.packageName))

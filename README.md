@@ -96,3 +96,11 @@ There is no universal continuous payment-status feed for arbitrary recipients in
 - A small upward arrow appears at the bottom right while scrolling and returns to the top.
 - The plus button adds an expense without launching a payment app. Fill Used for, Amount, Date, Category and any required table fields. Update on Notion saves the entry locally first and explicitly authorizes upload, including offline retry. Entries appear under their selected date. A manual entry does not assert a successful payment.
 - Notion credentials remain saved. Cached history appears immediately on subsequent launches; a progress indicator explains refreshes and a retry message explains errors. The first load still requires the network. Background refresh skips view/name lookups when already known, uses one paginated table fetch for both history and local-link verification, and avoids duplicate refreshes during brief app switches. Cached history is never used as payment confirmation or permission to sync an unverified payment.
+
+## QR compatibility and native payment alternative (2.0.11)
+
+Camera scanning now uses the local decoder when ML Kit returns no result, and local decoding supports inverted QRs. Payment handoffs use the standard UPI route; speculative private app schemes are removed. The app picker also discovers installed standard UPI handlers beyond the known brands.
+
+For a declined external handoff, **Pay inside UPI app instead** opens the selected payment app and copies the recipient ID. Scan the original QR there (or select its image), verify the details, and confirm the outcome back in PayNote. **Save original QR** writes a PNG of the retained payload using the Android file picker; it does not add the entered amount/note or alter signed fields. An app launch never confirms payment. Image payments can have lower limits.
+
+Personal/offline QR scanning and external merchant checkout are different payment flows. PayNote cannot grant merchant eligibility, validate a bank beneficiary, manufacture a signature or guarantee that providers remove warnings. See the [research, actual-QR analysis, changes and acceptance limits](docs/upi-qr-investigation.md).

@@ -23,6 +23,20 @@ class GalleryQrTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val signed = "upi://pay?pa=store%40bank&pn=Shop&mc=5912&tr=ORDER%2F3&am=10.50&sign=abc%2Bdef=="
 
+    @Test fun suppliedScreenshotMatchesDecodedPayloadAndHandoff() {
+        // Optional private fixture injected by the local verification Gradle script.
+        // Never commit a user's payment QR to the repository.
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        org.junit.Assume.assumeTrue(assets.list("")!!.contains("validation-qr.jpeg"))
+        val expected = assets.open("validation-qr.txt").bufferedReader().use { it.readText().trim() }
+        val bitmap = assets.open("validation-qr.jpeg").use { android.graphics.BitmapFactory.decodeStream(it) }!!
+        checkImage(bitmap, jpeg = true) {
+            val payee = it as Payee
+            assertEquals(expected, payee.originalQr)
+            assertEquals(expected + "&am=1.00&tn=Testing&cu=INR", payee.paymentUri(100, "Testing").toString())
+        }
+    }
+
     private fun Bitmap.drawQr(text: String, x: Int, y: Int, size: Int) {
         val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
         setPixels(IntArray(size * size) { if (matrix[it % size, it / size]) Color.BLACK else Color.WHITE },
