@@ -111,6 +111,7 @@ internal fun updateExpenses(
         }
         if (db.waitingIds().isNotEmpty()) scheduleRetry(context) else cancelSyncRetry(context)
     }
+    DetectionStore(context).all().filter { it.payment?.notionSynced == true }.forEach { DetectionNotifications.cancel(context,it.id) }
     return if (waiting.isEmpty()) "$count updated" else "$count updated, ${waiting.size} waiting — ${waiting.distinct().joinToString("\n")}"
 }
 

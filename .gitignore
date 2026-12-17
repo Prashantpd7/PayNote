@@ -1,4 +1,6 @@
 .gradle/
+.build-cache/
+.test-runtime/
 .idea/
 .kotlin/
 **/build/

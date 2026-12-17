@@ -488,7 +488,7 @@ internal open class NotionSync(context: Context) {
             val comment = currentSchema.optJSONObject("Comment")
             if (comment != null && comment.optString("type") == "rich_text") {
                 val parts = richValue("Comment").split(" · ")
-                if (parts.size >= 2 && parts[1].isNotBlank()) {
+                if (parts.size >= 2 && parts[0].isNotBlank()) {
                     payee = Payee(parts[1], parts[0].ifBlank { parts[1] })
                     parts.lastOrNull()?.let { runCatching { Status.valueOf(it) }.getOrNull() }?.let { status = it }
                 }
@@ -704,7 +704,9 @@ internal fun expenseProperties(p: Payment, schema: JSONObject): JSONObject {
         val name = f.getString("name")
         val type = f.getString("type")
         if (f.isSpecial(schema) && name == "Comment" && type == "rich_text") {
-            result.put(id, obj(type to rich("${p.payee.name} · ${p.payee.id} · ${dateTime(p.time)} · ${p.status.name}")))
+            val reference = runCatching { JSONObject(p.extra).optString("paynoteReference") }.getOrDefault("")
+            val referenceText = if(reference.isBlank()) "" else " · UTR: $reference"
+            result.put(id, obj(type to rich("${p.payee.name} · ${p.payee.id} · ${dateTime(p.time)}$referenceText · ${p.status.name}")))
             continue
         }
         if (type !in editableTypes || f.isSpecial(schema)) continue

@@ -10,8 +10,9 @@
                     android:drawableStart="@drawable/dot" android:drawablePadding="6dp" android:includeFontPadding="false"
                     android:stateListAnimator="@null" android:elevation="0dp" android:textColor="#A43334"/>
             </LinearLayout>
-            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Send money" android:textSize="38sp" android:textColor="#163B30" android:fontFamily="sans-serif-medium" android:layout_marginTop="28dp" />
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Your expenses" android:textSize="38sp" android:textColor="#163B30" android:fontFamily="sans-serif-medium" android:layout_marginTop="28dp" />
             <Button android:id="@+id/scan" android:layout_width="match_parent" android:layout_height="84dp"
+                android:visibility="gone"
                 android:layout_marginTop="20dp" android:minHeight="84dp" android:text="Scan QR code"
                 android:textAllCaps="false" android:textSize="18sp" android:fontFamily="sans-serif-medium"
                 android:textColor="#FFFFFF" android:background="@drawable/hero"
@@ -20,6 +21,7 @@
                 android:drawableTint="#FFFFFF" android:drawablePadding="18dp"
                 android:stateListAnimator="@null" android:elevation="0dp" />
             <Button android:id="@+id/number" android:layout_width="match_parent" android:layout_height="84dp"
+                android:visibility="gone"
                 android:layout_marginTop="12dp" android:minHeight="84dp" android:text="Mobile number"
                 android:textAllCaps="false" android:textSize="18sp" android:fontFamily="sans-serif-medium"
                 android:textColor="#104D40" android:background="@drawable/card"
@@ -27,6 +29,10 @@
                 android:drawableStart="@drawable/ic_phone32" android:drawableEnd="@drawable/ic_chevron"
                 android:drawableTint="#104D40" android:drawablePadding="18dp"
                 android:stateListAnimator="@null" android:elevation="0dp" />
+            <FrameLayout android:layout_width="match_parent" android:layout_height="84dp" android:layout_marginTop="12dp">
+                <Button android:id="@+id/openPending" android:layout_width="match_parent" android:layout_height="match_parent" android:minHeight="84dp" android:text="Pending payments" android:textAllCaps="false" android:textSize="18sp" android:fontFamily="sans-serif-medium" android:textColor="#104D40" android:background="@drawable/card" android:gravity="center_vertical|start" android:paddingHorizontal="24dp" android:drawableStart="@drawable/ic_pending32" android:drawableEnd="@drawable/ic_chevron" android:drawableTint="#104D40" android:drawablePadding="18dp" android:stateListAnimator="@null" android:elevation="0dp" />
+                <TextView android:id="@+id/pendingCount" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="end|top" android:layout_marginEnd="18dp" android:layout_marginTop="4dp" android:paddingHorizontal="6dp" android:paddingVertical="2dp" android:textSize="11sp" android:textColor="#FFFFFF" android:background="@drawable/round_action" android:visibility="gone" />
+            </FrameLayout>
             <Button android:id="@+id/openHistory" android:layout_width="match_parent" android:layout_height="84dp"
                 android:layout_marginTop="12dp" android:minHeight="84dp" android:text="Payment history"
                 android:textAllCaps="false" android:textSize="18sp" android:fontFamily="sans-serif-medium"

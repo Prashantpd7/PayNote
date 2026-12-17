@@ -27,8 +27,8 @@ android {
         applicationId = "dev.quickupi"
         minSdk = 26
         targetSdk = 34
-        versionCode = 16
-        versionName = "2.0.11"
+        versionCode = 19
+        versionName = "2.0.12-test3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     if (hasReleaseSigning) {

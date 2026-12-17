@@ -123,7 +123,7 @@ fun paymentStatusLabel(status: Status): String = when (status) {
     Status.UNKNOWN, Status.INITIATED -> "Payment not verified"
 }
 
-class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, "quickupi.db", null, 6) {
+class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, "quickupi.db", null, 7) {
     override fun onCreate(db: SQLiteDatabase) {
         // Store rupees as integer paise for exact sums.
         db.execSQL("""CREATE TABLE payments (
@@ -136,6 +136,7 @@ class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         addExpenseFields(db)
         addAutoSyncFields(db)
         addPaymentConfirmationFields(db)
+        addDetectionFields(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -148,6 +149,12 @@ class Payments(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         if (oldVersion < 4) db.execSQL("ALTER TABLE payments ADD COLUMN upi_app TEXT NOT NULL DEFAULT ''")
         if (oldVersion < 5) addAutoSyncFields(db)
         if (oldVersion < 6) addPaymentConfirmationFields(db)
+        if (oldVersion < 7) addDetectionFields(db)
+    }
+
+    private fun addDetectionFields(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE detected_expenses(id INTEGER PRIMARY KEY AUTOINCREMENT, fields TEXT NOT NULL, payment_id INTEGER, dismissed INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE detection_hashes(hash TEXT PRIMARY KEY, detection_id INTEGER NOT NULL)")
     }
 
     private fun addExpenseFields(db: SQLiteDatabase) {

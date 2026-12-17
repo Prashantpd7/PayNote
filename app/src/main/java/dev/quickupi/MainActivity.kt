@@ -53,6 +53,14 @@ class MainActivity : ComponentActivity() {
     )
 
     private var selected: Payee? = null
+    private val pendingCountHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val pendingCountRefresh = object : Runnable {
+        override fun run() {
+            val count = DetectionStore(this@MainActivity).pendingCount()
+            findViewById<TextView>(R.id.pendingCount).apply { text=count.toString(); visibility=if(count == 0) View.GONE else View.VISIBLE }
+            pendingCountHandler.postDelayed(this,2000)
+        }
+    }
     private var pendingAttempt: PendingPayment? = null
     private var awaitingExternalApp = false
     private lateinit var expenses: ExpenseUi
@@ -148,6 +156,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        findViewById<Button>(R.id.openPending).setOnClickListener { startActivity(Intent(this,PendingPaymentsActivity::class.java)) }
         qrToSave = savedInstanceState?.getString("qrToSave")
         db = Payments(this)
         val list = findViewById<ListView>(R.id.historyList)
@@ -183,7 +192,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
             awaitingExternalApp = it.getBoolean("awaitingExternalApp")
-            page = Page.valueOf(it.getString("page") ?: Page.HOME.name)
+            page = Page.valueOf(it.getString("page") ?: Page.HOME.name).takeIf { restored -> restored == Page.HOME || restored == Page.HISTORY } ?: Page.HOME
             historyQuery = it.getString("historyQuery").orEmpty()
             historyMonth = it.getString("historyMonth")?.let { value -> runCatching { YearMonth.parse(value) }.getOrNull() }
             report = ReportRange(it.getString("from")?.let(LocalDate::parse), it.getString("until")?.let(LocalDate::parse))
@@ -237,11 +246,13 @@ class MainActivity : ComponentActivity() {
             }
         })
         setupHistoryControls()
+        lifecycle.addObserver(DetectionPermissions(this))
         show(page, restoring = savedInstanceState != null)
     }
 
     override fun onStart() {
         super.onStart()
+        pendingCountHandler.post(pendingCountRefresh)
         registerNetworkRetry()
         expenses.refresh(silent = true)
         expenses.syncPending()
@@ -250,6 +261,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val count = DetectionStore(this).pending().size
+        findViewById<TextView>(R.id.pendingCount).apply { text=count.toString(); visibility=if(count == 0) View.GONE else View.VISIBLE }
+        val detectionHealth = getSharedPreferences("detection_health",MODE_PRIVATE)
+        val access = DetectionNotifications.access(this)
+        if(detectionHealth.getBoolean("wasEnabled",false) && !access) DetectionNotifications.health(this)
+        detectionHealth.edit().putBoolean("wasEnabled",access).apply()
         val attempt = pendingAttempt ?: return
         if (attempt.committedId > 0L) {
             pendingAttempt = null
@@ -264,6 +281,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        pendingCountHandler.removeCallbacks(pendingCountRefresh)
         super.onStop()
         unregisterNetworkRetry()
     }

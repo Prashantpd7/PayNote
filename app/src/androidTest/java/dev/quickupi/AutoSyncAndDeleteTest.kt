@@ -17,7 +17,7 @@ import java.io.IOException
 
 @RunWith(AndroidJUnit4::class)
 class AutoSyncAndDeleteTest {
-    private class FakeNotionServer(context: Context) : NotionSync(context) {
+    internal class FakeNotionServer(context: Context) : NotionSync(context) {
         var offline = false
         var createCount = 0
         var patchCount = 0
